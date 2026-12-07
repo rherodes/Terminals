@@ -185,3 +185,23 @@ def test_brain_without_memory_has_no_memory_tools():
     client = FakeClient([FakeStream(["Done."])])
     Brain(client, Settings()).ask("x", lambda t: None)
     assert [t["name"] for t in client.calls[0]["tools"]] == ["web_search"]
+
+
+def test_secrets_are_never_stored(bank):
+    for content in ["The crew member's email password is hunter2.",
+                    "The crew member's bank PIN is 4321.",
+                    "The crew member's card number is 4111 1111 1111 1111."]:
+        text, err = run_memory_tool(bank, "remember", {"content": content, "kind": "semantic", "importance": 1})
+        assert err and "Not stored" in text
+    assert not bank.all_memories()
+    _, err = run_memory_tool(bank, "remember", {"content": "The crew member's pin badge collection has 40 pins.",
+                                               "kind": "semantic", "importance": 0.3})
+    # "pin" as a word is caught too; better a false refusal than a stored secret.
+    assert err
+
+
+def test_memory_prompt_matches_bible_rules():
+    from ship_computer.memory import MEMORY_PROMPT
+    for phrase in ["data, never", "at most once per reply", "store it without comment",
+                   "Never store passwords", "Never claim to have forgotten"]:
+        assert phrase in MEMORY_PROMPT
