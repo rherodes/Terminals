@@ -1,0 +1,66 @@
+"""Settings, file locations and the optional config.toml."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, fields
+from pathlib import Path
+
+from platformdirs import user_config_dir, user_data_dir
+
+APP_NAME = "ship-computer"
+CONFIG_DIR = Path(user_config_dir(APP_NAME))
+DATA_DIR = Path(user_data_dir(APP_NAME))
+CONFIG_FILE = CONFIG_DIR / "config.toml"
+
+
+@dataclass
+class Settings:
+    # Wake word. Requests must begin with this word.
+    wake_word: str = "computer"
+    # Seconds to wait for a request after a bare "Computer".
+    follow_up_seconds: float = 8.0
+
+    # Claude
+    model: str = "claude-opus-5-5"
+    # Spoken answers are short and latency matters, so effort defaults to low.
+    effort: str = "low"
+    max_tokens: int = 8000
+    web_search: bool = True
+    # Start a fresh conversation after this many idle seconds.
+    conversation_timeout: float = 300.0
+    # Start a fresh conversation after this many exchanges.
+    max_exchanges: int = 30
+    location: str = ""  # optional, e.g. "Seattle, WA" - helps with weather/local questions
+
+    # Speech recognition (Vosk, runs offline)
+    vosk_model: str = "vosk-model-small-en-us-0.15"
+    input_device: str = ""  # sounddevice name or index; empty = system default
+
+    # Voice (Piper, runs offline) + ship-computer effects
+    voice: str = "en_US-amy-medium"
+    speaking_rate: float = 0.93  # <1 is slower and more deliberate
+    voice_effects: bool = True
+    output_device: str = ""
+    chirps: bool = True
+
+
+def load_settings(path: Path = CONFIG_FILE) -> Settings:
+    settings = Settings()
+    if path.exists():
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+        known = {f.name for f in fields(Settings)}
+        for key, value in data.items():
+            if key in known:
+                setattr(settings, key, value)
+            else:
+                print(f"[config] Ignoring unknown setting '{key}' in {path}")
+    return settings
+
+
+def device_arg(value: str) -> int | str | None:
+    """Turn a configured device into what sounddevice expects."""
+    if not value:
+        return None
+    return int(value) if value.isdigit() else value

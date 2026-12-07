@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ship-computer"
+version = "0.1.0"
+description = "Always-listening voice assistant powered by Claude. Say \"Computer, ...\" and it answers aloud."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.18",
+    "vosk>=0.3.45",
+    "sounddevice>=0.5",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "piper-tts>=1.9",
+    "keyring>=25",
+    "platformdirs>=4",
+]
+
+[project.scripts]
+computer = "ship_computer.cli:main"
+
+[tool.setuptools]
+packages = ["ship_computer"]

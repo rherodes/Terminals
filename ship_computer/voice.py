@@ -1,0 +1,219 @@
+"""Speech output: a calm, precise "starship computer" voice.
+
+The voice is a stock Piper neural voice, run locally, then shaped with a light
+effects chain so it sounds like it comes from a ship's speakers rather than a
+person in the room:
+
+* slightly slower, deliberate pacing
+* band-limited "intercom" tone (rolls off rumble and hiss)
+* a faint short comb/flange for a synthetic sheen
+* a small, bright room reverb, as if from a bridge or corridor
+
+It is a style, not a copy of any real person's voice. Swap the Piper voice in
+config.toml (`voice = "..."`) to taste; see https://rhasspy.github.io/piper-samples/
+"""
+
+from __future__ import annotations
+
+import queue
+import re
+import threading
+from pathlib import Path
+
+import numpy as np
+from scipy import signal
+
+from .config import DATA_DIR, Settings, device_arg
+
+# ---------------------------------------------------------------- effects --
+
+
+def _ship_computer_fx(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Apply the ship-computer effects chain to mono float audio in [-1, 1]."""
+    x = audio.astype(np.float32)
+
+    # Intercom band: high-pass ~170 Hz, low-pass ~7 kHz, plus a gentle presence lift.
+    sos = signal.butter(2, [170, min(7000, sr * 0.45)], btype="bandpass", fs=sr, output="sos")
+    x = signal.sosfilt(sos, x).astype(np.float32)
+    peak = signal.butter(2, [2200, 4200], btype="bandpass", fs=sr, output="sos")
+    x = x + 0.25 * signal.sosfilt(peak, x).astype(np.float32)
+
+    # Faint static comb filter (~3.1 ms) gives a slightly synthetic, metallic edge.
+    d = int(0.0031 * sr)
+    comb = np.copy(x)
+    comb[d:] += 0.22 * x[:-d]
+    x = comb
+
+    # Small bright room: a handful of early reflections with a short decaying tail.
+    tail = int(0.35 * sr)
+    ir = np.zeros(tail, dtype=np.float32)
+    ir[0] = 1.0
+    rng = np.random.default_rng(1701)  # fixed seed: same "room" every time
+    for ms, gain in ((11, 0.32), (17, 0.26), (23, 0.21), (31, 0.17), (43, 0.12), (59, 0.08)):
+        ir[int(ms * sr / 1000)] += gain
+    t = np.arange(tail) / sr
+    ir += (rng.standard_normal(tail) * np.exp(-t / 0.07) * 0.035).astype(np.float32)
+    x = signal.fftconvolve(x, ir)[: len(x) + int(0.12 * sr)].astype(np.float32)
+
+    # Normalise with a little headroom.
+    m = float(np.max(np.abs(x))) or 1.0
+    return (x / m * 0.85).astype(np.float32)
+
+
+# ----------------------------------------------------------------- chirps --
+
+
+def _tone(freqs: list[tuple[float, float]], sr: int, level: float = 0.28) -> np.ndarray:
+    """A sequence of (frequency Hz, duration s) soft sine blips."""
+    parts = []
+    for f, dur in freqs:
+        n = int(sr * dur)
+        t = np.arange(n) / sr
+        env = np.minimum(1.0, np.minimum(t / 0.006, (dur - t) / 0.02)).clip(0, 1)
+        wave = np.sin(2 * np.pi * f * t) + 0.3 * np.sin(2 * np.pi * 2 * f * t)
+        parts.append((wave * env * level).astype(np.float32))
+        parts.append(np.zeros(int(sr * 0.012), dtype=np.float32))
+    return np.concatenate(parts)
+
+
+CHIRP_SR = 22050
+CHIRPS = {
+    # Heard the wake word, listening for the request.
+    "listening": _tone([(1320, 0.05), (1760, 0.07)], CHIRP_SR),
+    # Request accepted, working on it.
+    "working": _tone([(1175, 0.04), (1568, 0.04), (2093, 0.05)], CHIRP_SR, 0.2),
+    # Something went wrong / unable to comply.
+    "error": _tone([(880, 0.09), (622, 0.14)], CHIRP_SR),
+    # Gave up waiting for a request.
+    "cancel": _tone([(1568, 0.04), (1046, 0.06)], CHIRP_SR, 0.18),
+}
+
+# ------------------------------------------------------------ text tidying --
+
+_MD = [
+    (re.compile(r"```.*?```", re.S), " "),
+    (re.compile(r"`([^`]*)`"), r"\1"),
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), " "),
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),
+    (re.compile(r"https?://\S+"), " "),
+    (re.compile(r"^\s{0,3}#{1,6}\s*", re.M), ""),
+    (re.compile(r"^\s*[-*+•]\s+", re.M), ""),
+    (re.compile(r"(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1"), r"\2"),
+    (re.compile(r"\s+"), " "),
+]
+
+
+def speakable(text: str) -> str:
+    for pattern, repl in _MD:
+        text = pattern.sub(repl, text)
+    return text.strip()
+
+
+# ---------------------------------------------------------------- speaker --
+
+
+class Speaker:
+    """Speaks text in order on a background thread.
+
+    `busy` is set while anything is queued or playing, so the microphone can be
+    ignored and the computer does not hear itself.
+    """
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.out_device = device_arg(settings.output_device)
+        self._voice = None
+        self._syn_config = None
+        self._q: queue.Queue[tuple[str, object] | None] = queue.Queue()
+        self.busy = threading.Event()
+        self._pending = 0
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, name="speaker", daemon=True)
+
+    # -- setup --
+
+    def load(self) -> None:
+        from piper_tts import PiperVoice, SynthesisConfig
+        from piper_tts.download_voices import download_voice
+
+        voices_dir = DATA_DIR / "voices"
+        voices_dir.mkdir(parents=True, exist_ok=True)
+        name = self.settings.voice
+        model = voices_dir / f"{name}.onnx"
+        if not model.exists():
+            print(f"[voice] Downloading Piper voice '{name}' (one time)...")
+            name = download_voice(name, voices_dir)
+            model = voices_dir / f"{name}.onnx"
+        self._voice = PiperVoice.load(model)
+        self._syn_config = SynthesisConfig(
+            length_scale=1.0 / max(0.5, self.settings.speaking_rate),
+            noise_scale=0.5,  # steadier, less "breathy" delivery
+            noise_w_scale=0.6,
+        )
+        self._thread.start()
+
+    # -- public API --
+
+    def say(self, text: str) -> None:
+        text = speakable(text)
+        if text:
+            self._enqueue(("say", text))
+
+    def chirp(self, name: str) -> None:
+        if self.settings.chirps and name in CHIRPS:
+            self._enqueue(("chirp", name))
+
+    def wait(self) -> None:
+        """Block until everything queued has been spoken."""
+        self._q.join()
+
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        assert self._voice is not None, "call load() first"
+        chunks = list(self._voice.synthesize(text, syn_config=self._syn_config))
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), 22050
+        sr = chunks[0].sample_rate
+        audio = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32)
+        if self.settings.voice_effects:
+            audio = _ship_computer_fx(audio, sr)
+        return audio, sr
+
+    # -- internals --
+
+    def _enqueue(self, item: tuple[str, object]) -> None:
+        with self._lock:
+            self._pending += 1
+            self.busy.set()
+        self._q.put(item)
+
+    def _play(self, audio: np.ndarray, sr: int) -> None:
+        if audio.size:
+            import sounddevice as sd
+
+            sd.play(audio, sr, device=self.out_device)
+            sd.wait()
+
+    def _run(self) -> None:
+        while True:
+            item = self._q.get()
+            try:
+                kind, payload = item
+                if kind == "chirp":
+                    self._play(CHIRPS[payload], CHIRP_SR)
+                else:
+                    audio, sr = self.synthesize(payload)
+                    self._play(audio, sr)
+            except Exception as e:  # never let one bad sentence kill the voice
+                print(f"[voice] {e}")
+            finally:
+                self._q.task_done()
+                with self._lock:
+                    self._pending -= 1
+                    if self._pending == 0:
+                        self.busy.clear()
+
+
+def save_wav(path: Path, audio: np.ndarray, sr: int) -> None:
+    from scipy.io import wavfile
+
+    wavfile.write(path, sr, (np.clip(audio, -1, 1) * 32767).astype(np.int16))

@@ -1,0 +1,168 @@
+"""Tests for the parts that run without a microphone, speakers or network."""
+
+from types import SimpleNamespace
+
+import numpy as np
+
+from ship_computer.brain import RESET_PHRASES, Brain, SentenceChunker
+from ship_computer.config import Settings
+from ship_computer.listener import WakeWordParser
+from ship_computer.voice import CHIRPS, _ship_computer_fx, speakable
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_request_in_one_breath():
+    p = WakeWordParser()
+    assert p.partial("computer").kind == "wake"
+    e = p.final("computer what time is it")
+    assert (e.kind, e.text) == ("request", "what time is it")
+
+
+def test_ignores_speech_without_wake_word():
+    p = WakeWordParser()
+    assert p.partial("what time is it") is None
+    assert p.final("what time is it") is None
+    assert p.final("my computer is slow") is None  # must *begin* with the wake word
+
+
+def test_bare_wake_word_then_request():
+    clock = Clock()
+    p = WakeWordParser(follow_up_seconds=8, clock=clock)
+    assert p.final("computer").kind == "wake"  # no partial chirp happened, so chirp now
+    clock.t = 3
+    e = p.final("set a course for home")
+    assert (e.kind, e.text) == ("request", "set a course for home")
+
+
+def test_bare_wake_word_does_not_chirp_twice():
+    p = WakeWordParser()
+    assert p.partial("computer").kind == "wake"
+    assert p.final("computer") is None
+
+
+def test_follow_up_times_out():
+    clock = Clock()
+    p = WakeWordParser(follow_up_seconds=8, clock=clock)
+    p.final("computer")
+    clock.t = 9
+    assert p.timed_out() is True
+    assert p.timed_out() is False
+    assert p.final("tea earl grey hot") is None
+
+
+def test_filler_before_wake_word():
+    e = WakeWordParser().final("uh computer status report")
+    assert e.text == "status report"
+
+
+def test_custom_wake_word():
+    e = WakeWordParser("jarvis").final("jarvis lights")
+    assert e.text == "lights"
+
+
+def test_reset_phrases():
+    assert RESET_PHRASES.match("reset")
+    assert RESET_PHRASES.match("new conversation")
+    assert not RESET_PHRASES.match("what is a reset button")
+
+
+def test_sentence_chunker_streams_sentences():
+    c = SentenceChunker()
+    out = []
+    for piece in ["The warp core ", "is stable. Output is 98", ".5 percent. All", " systems nominal"]:
+        out += list(c.feed(piece))
+    out += list(c.flush())
+    assert out == ["The warp core is stable.", "Output is 98.5 percent.", "All systems nominal"]
+
+
+def test_speakable_strips_markdown():
+    text = "## Status\n- **Shields** at `100%`\n- See [docs](https://x.y) or https://a.b"
+    assert speakable(text) == "Status Shields at 100% See docs or"
+
+
+def test_effects_chain_shapes_audio():
+    sr = 22050
+    t = np.arange(sr) / sr
+    audio = (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    out = _ship_computer_fx(audio, sr)
+    assert out.dtype == np.float32
+    assert len(out) > len(audio)  # reverb tail
+    assert np.max(np.abs(out)) <= 0.86
+    for chirp in CHIRPS.values():
+        assert chirp.size and np.max(np.abs(chirp)) < 0.5
+
+
+# --- Brain with a fake Claude client -------------------------------------------
+
+class FakeStream:
+    def __init__(self, texts, stop_reason="end_turn"):
+        self.texts, self.stop_reason = texts, stop_reason
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def __iter__(self):
+        for t in self.texts:
+            yield SimpleNamespace(type="text", text=t)
+        yield SimpleNamespace(type="content_block_stop")
+
+    def get_final_message(self):
+        content = [SimpleNamespace(type="text", text="".join(self.texts))]
+        return SimpleNamespace(content=content, stop_reason=self.stop_reason, container=None)
+
+
+class FakeClient:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._stream))
+
+    def _stream(self, **kwargs):
+        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
+        return self.replies.pop(0)
+
+
+def test_brain_streams_and_keeps_history():
+    client = FakeClient([FakeStream(["Affirm", "ative."]), FakeStream(["Done."])])
+    brain = Brain(client, Settings())
+    got = []
+    assert brain.ask("lights", got.append) == "ok"
+    assert "".join(got).strip() == "Affirmative."
+    call = client.calls[0]
+    assert call["model"] == "claude-opus-5-5"
+    assert call["fallbacks"] == "default"
+    assert call["output_config"] == {"effort": "low"}
+    assert call["tools"][0]["type"] == "web_search_20260318"
+    brain.ask("again", got.append)
+    roles = [m["role"] for m in client.calls[1]["messages"]]
+    assert roles == ["user", "assistant", "user"]
+
+
+def test_brain_resumes_pause_turn_and_reports_refusal():
+    client = FakeClient([FakeStream(["Searching."], "pause_turn"), FakeStream([""], "refusal")])
+    brain = Brain(client, Settings())
+    assert brain.ask("q", lambda t: None) == "refusal"
+    assert len(client.calls) == 2
+    # The paused assistant turn is passed back unchanged before resuming.
+    assert [m["role"] for m in client.calls[1]["messages"]] == ["user", "assistant"]
+
+
+def test_brain_starts_fresh_after_idle():
+    client = FakeClient([FakeStream(["A."]), FakeStream(["B."])])
+    s = Settings(conversation_timeout=0)
+    brain = Brain(client, s)
+    brain.ask("one", lambda t: None)
+    brain.last_used -= 1
+    brain.ask("two", lambda t: None)
+    assert len(client.calls[1]["messages"]) == 1
+    assert brain.messages[0]["content"].endswith("two")
