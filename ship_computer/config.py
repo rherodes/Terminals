@@ -21,6 +21,10 @@ class Settings:
     # Seconds to wait for a request after a bare "Computer".
     follow_up_seconds: float = 8.0
 
+    # Personality: "officer" (see the Persona Bible) or "computer" (terse ship computer)
+    persona: str = "officer"
+    user_name: str = ""  # optional; the officer addresses you by name, sparingly
+
     # Claude
     model: str = "claude-opus-5-5"
     # Spoken answers are short and latency matters, so effort defaults to low.

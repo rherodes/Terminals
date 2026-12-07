@@ -14,11 +14,15 @@ from .config import CONFIG_FILE, load_settings
 def run(args: argparse.Namespace) -> int:
     from .brain import RESET_PHRASES, Brain, SentenceChunker
     from .listener import Listener
+    from .persona import get_persona
     from .voice import Speaker
 
     settings = load_settings()
     if args.no_web:
         settings.web_search = False
+    if args.persona:
+        settings.persona = args.persona
+    lines = get_persona(settings.persona).lines
 
     if auth.check_link() != 0:
         return 1
@@ -30,7 +34,7 @@ def run(args: argparse.Namespace) -> int:
 
     wake = settings.wake_word.capitalize()
     print(f"\nOnline. Say \"{wake}, ...\" followed by your request. Ctrl+C to quit.\n")
-    speaker.say("Computer online.")
+    speaker.say(lines["startup"])
     speaker.wait()
 
     try:
@@ -46,7 +50,7 @@ def run(args: argparse.Namespace) -> int:
             print(f"> {wake}, {request}")
             if RESET_PHRASES.match(request):
                 brain.reset()
-                speaker.say("Conversation cleared.")
+                speaker.say(lines["reset"])
                 continue
 
             speaker.chirp("working")
@@ -75,19 +79,12 @@ def run(args: argparse.Namespace) -> int:
                 speaker.say(sentence)
             print()
 
-            spoken_failure = {
-                "refusal": "Unable to comply.",
-                "incomplete": "Unable to complete the request in the time available.",
-                "auth": "Authorization failed. Link a Claude account and try again.",
-                "rate": "Request limit reached. Please wait and try again.",
-                "offline": "Unable to reach the network.",
-                "error": "Unable to comply. A system error occurred.",
-            }.get(status)
+            spoken_failure = lines.get(status) if status != "ok" else None
             if spoken_failure:
                 speaker.chirp("error")
                 speaker.say(spoken_failure)
             elif not "".join(printed).strip():
-                speaker.say("Affirmative.")
+                speaker.say(lines["done"])
             # Wait until the answer has been spoken before listening again.
             speaker.wait()
     except KeyboardInterrupt:
@@ -127,6 +124,7 @@ def main() -> None:
 
     r = sub.add_parser("run", help="Start listening for \"Computer, ...\" (default)")
     r.add_argument("--no-web", action="store_true", help="Disable web search")
+    r.add_argument("--persona", choices=["officer", "computer"], help="Override the configured persona")
     r.set_defaults(func=run)
 
     link = sub.add_parser("link", help="Link a Claude account")

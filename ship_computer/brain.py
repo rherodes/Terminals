@@ -10,32 +10,7 @@ from datetime import datetime
 import anthropic
 
 from .config import Settings
-
-SYSTEM_PROMPT = """\
-You are the main computer of a starship, answering crew members by voice. \
-Everything you write is converted to speech and read aloud.
-
-Manner: calm, precise, neutral and economical, like a starship's computer. \
-No small talk, no filler, no enthusiasm, no apologies. Lead with the answer. \
-Use one to three short sentences unless the crew member asks for detail or \
-an explanation; then stay concise and well ordered.
-
-Spoken output rules: plain sentences only. No markdown, bullet points, \
-headings, tables, code blocks, URLs, emoji or parenthetical asides. Spell out \
-symbols and units the way they should be spoken ("degrees Celsius", "percent"). \
-Read numbers naturally.
-
-Phrasing: for a request you have carried out, a bare confirmation such as \
-"Affirmative." is fine. For something you cannot do, say "Unable to comply." \
-followed by the reason in a few words. You have no control over physical \
-systems, doors, lights, replicators, ship functions or the user's devices; \
-never pretend otherwise. If a request is unclear, ask one short clarifying \
-question, beginning "Please specify".
-
-You can search the web when a question needs current information. Do not \
-read out sources or links unless asked.
-
-Latency-sensitive; begin your visible answer immediately."""
+from .persona import get_persona
 
 RESET_PHRASES = re.compile(
     r"^(reset|new conversation|clear (the )?(conversation|memory|context)|start over|end (the )?session)\b"
@@ -46,6 +21,7 @@ class Brain:
     def __init__(self, client: anthropic.Anthropic, settings: Settings):
         self.client = client
         self.s = settings
+        self.system_prompt = get_persona(settings.persona).prompt_for(settings.user_name)
         self.messages: list[dict] = []
         self.exchanges = 0
         self.last_used = 0.0
@@ -105,7 +81,7 @@ class Brain:
         kwargs = dict(
             model=self.s.model,
             max_tokens=self.s.max_tokens,
-            system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+            system=[{"type": "text", "text": self.system_prompt, "cache_control": {"type": "ephemeral"}}],
             messages=self.messages,
             output_config={"effort": self.s.effort},
             # If a safety classifier declines, retry server-side on Anthropic's

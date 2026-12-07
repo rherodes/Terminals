@@ -1,11 +1,11 @@
 # Ship Computer
 
 An always-listening voice assistant powered by Claude. Say **"Computer, …"** and it answers
-aloud in a calm, precise starship-computer voice.
+aloud in a calm, precise starship-computer voice, in the character of a synthetic officer.
 
 ```
-You:      Computer, how far is the Moon from Earth?
-Computer: (chirp) The average distance is about 384,400 kilometres.
+You:      Computer, is it going to rain cats and dogs today?
+Computer: (chirp) No precipitation is forecast today. I assume you do not expect actual animals.
 ```
 
 ## How it works
@@ -83,6 +83,8 @@ Every setting is optional:
 
 ```toml
 wake_word = "computer"
+persona = "officer"             # or "computer"
+user_name = ""                  # optional
 location = "Seattle, WA"        # helps with weather and local questions
 effort = "low"                  # low = fastest replies; "medium"/"high" think harder
 web_search = true
@@ -96,6 +98,28 @@ chirps = true
 input_device = ""               # name or index from `computer devices`
 output_device = ""
 vosk_model = "vosk-model-small-en-us-0.15"   # larger models are more accurate: https://alphacephei.com/vosk/models
+```
+
+## Personality
+
+The default persona, `officer`, follows the
+[Ship Computer Persona Bible](https://claude.ai/artifact/BVRj9DLwL3DP1EHbhJxWUc). It is a
+precise, earnest, curious synthetic officer that speaks without contractions, leads with the
+answer, and admits what it cannot do. It is inspired by an android character's temperament,
+but it never claims to be that character, quotes the show, or imitates an actor's voice. Its
+system prompt and fixed spoken lines (startup, reset, errors) live in `ship_computer/persona.py`.
+
+To switch back to the original terse ship computer, set `persona = "computer"` in
+`config.toml`, or run `computer run --persona computer`. Set `user_name = "..."` to have the
+officer address you by name now and then.
+
+The bible suggests two voices for the officer. You can keep the ship-computer voice (the
+default), or give it a crew-member voice of its own:
+
+```toml
+voice = "en_US-ryan-high"   # or "en_GB-alan-medium"
+speaking_rate = 0.95
+voice_effects = false
 ```
 
 ## About the voice
@@ -121,7 +145,7 @@ pip install pytest && pytest
 ```
 
 The tests cover wake-word parsing, sentence streaming, text clean-up, the audio effects and
-the Claude request loop, using a fake client. They need no microphone, speakers or network.
+the Claude request loop (using a fake client), and the persona's prompt and fixed lines. They need no microphone, speakers or network.
 
 ## Run it at login (optional)
 

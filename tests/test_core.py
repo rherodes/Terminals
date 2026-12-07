@@ -166,3 +166,47 @@ def test_brain_starts_fresh_after_idle():
     brain.ask("two", lambda t: None)
     assert len(client.calls[1]["messages"]) == 1
     assert brain.messages[0]["content"].endswith("two")
+
+
+# --- Persona -------------------------------------------------------------------
+
+import re
+
+import pytest
+
+from ship_computer.persona import PERSONAS, get_persona
+
+CONTRACTION = re.compile(r"\b\w+'(t|re|s|ll|ve|m|d)\b", re.I)
+
+
+def test_officer_is_default_and_drives_the_prompt():
+    client = FakeClient([FakeStream(["Done."])])
+    brain = Brain(client, Settings())
+    brain.ask("x", lambda t: None)
+    system = client.calls[0]["system"][0]["text"]
+    assert system == PERSONAS["officer"].system_prompt
+    assert "no contractions" in system
+
+
+def test_officer_fixed_lines_have_no_contractions():
+    for key, line in PERSONAS["officer"].lines.items():
+        assert not CONTRACTION.search(line), (key, line)
+
+
+def test_every_persona_has_every_line():
+    keys = set(PERSONAS["officer"].lines)
+    for persona in PERSONAS.values():
+        assert set(persona.lines) == keys
+    assert {"startup", "done", "reset", "refusal", "incomplete", "auth", "rate", "offline", "error"} == keys
+
+
+def test_user_name_and_persona_switch():
+    s = Settings(persona="computer", user_name="Riley")
+    brain = Brain(FakeClient([]), s)
+    assert brain.system_prompt.startswith(PERSONAS["computer"].system_prompt)
+    assert "Riley" in brain.system_prompt
+
+
+def test_unknown_persona_is_a_clear_error():
+    with pytest.raises(SystemExit):
+        get_persona("pirate")
