@@ -45,9 +45,11 @@ class Settings:
     vosk_model: str = "vosk-model-small-en-us-0.15"
     input_device: str = ""  # sounddevice name or index; empty = system default
 
-    # Voice (Piper, runs offline) + ship-computer effects
-    voice: str = "en_US-amy-medium"
-    speaking_rate: float = 0.93  # <1 is slower and more deliberate
+    # Voice (Piper, runs offline) + effects
+    # "officer" or "ship"; empty = match the persona (officer -> officer, computer -> ship)
+    voice_style: str = ""
+    voice: str = ""  # a Piper voice name; empty = the style's voice
+    speaking_rate: float = 0.0  # 0 = the style's rate; <1 slower, >1 faster
     voice_effects: bool = True
     output_device: str = ""
     chirps: bool = True

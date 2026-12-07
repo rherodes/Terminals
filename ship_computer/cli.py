@@ -110,8 +110,11 @@ def say(args: argparse.Namespace) -> int:
     from .voice import Speaker, save_wav
 
     settings = load_settings()
+    if args.style:
+        settings.voice_style = args.style
     speaker = Speaker(settings)
     speaker.load()
+    print(f"Voice: {speaker.voice_name} ({settings.voice_style or 'matching the ' + settings.persona + ' persona'})")
     text = " ".join(args.text) or "Working. Request acknowledged. All systems are functioning within normal parameters."
     if args.out:
         audio, sr = speaker.synthesize(text)
@@ -195,6 +198,7 @@ def main() -> None:
     s = sub.add_parser("say", help="Test the voice")
     s.add_argument("text", nargs="*")
     s.add_argument("--out", help="Write a WAV file instead of playing")
+    s.add_argument("--style", choices=["officer", "ship"], help="Try a voice style")
     s.set_defaults(func=say)
 
     mem = sub.add_parser("memory", help="Inspect or manage the memory bank")

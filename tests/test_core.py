@@ -210,3 +210,33 @@ def test_user_name_and_persona_switch():
 def test_unknown_persona_is_a_clear_error():
     with pytest.raises(SystemExit):
         get_persona("pirate")
+
+
+# --- Voice styles --------------------------------------------------------------
+
+from ship_computer.voice import VOICE_STYLES, _officer_fx, resolve_style
+
+
+def test_voice_style_follows_persona_and_overrides():
+    style, voice, rate = resolve_style(Settings())
+    assert style is VOICE_STYLES["officer"] and voice == "en_US-ryan-high" and rate == 1.0
+    style, voice, _ = resolve_style(Settings(persona="computer"))
+    assert style is VOICE_STYLES["ship"] and voice == "en_US-amy-medium"
+    style, voice, rate = resolve_style(Settings(voice_style="ship", voice="en_GB-alan-medium", speaking_rate=0.9))
+    assert style is VOICE_STYLES["ship"] and voice == "en_GB-alan-medium" and rate == 0.9
+    with pytest.raises(SystemExit):
+        resolve_style(Settings(voice_style="klingon"))
+
+
+def test_officer_fx_evens_out_loudness():
+    sr = 22050
+    t = np.arange(sr) / sr
+    loud_quiet = np.concatenate([0.8 * np.sin(2 * np.pi * 220 * t[: sr // 2]),
+                                 0.1 * np.sin(2 * np.pi * 220 * t[: sr // 2])]).astype(np.float32)
+    out = _officer_fx(loud_quiet, sr)
+    assert out.dtype == np.float32 and len(out) == len(loud_quiet)
+    rms = lambda a: float(np.sqrt(np.mean(a * a)))  # noqa: E731
+    before = rms(loud_quiet[: sr // 2]) / rms(loud_quiet[sr // 2:])
+    after = rms(out[2000: sr // 2]) / rms(out[sr // 2 + 2000:])
+    assert after < before * 0.6  # quiet passages brought up, loud ones held down
+    assert np.max(np.abs(out)) <= 0.86

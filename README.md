@@ -1,7 +1,7 @@
 # Ship Computer
 
 An always-listening voice assistant powered by Claude. Say **"Computer, …"** and it answers
-aloud in a calm, precise starship-computer voice, in the character of a synthetic officer.
+aloud in the calm, precise voice of a synthetic officer.
 
 ```
 You:      Computer, is it going to rain cats and dogs today?
@@ -15,7 +15,7 @@ Computer: (chirp) No precipitation is forecast today. I assume you do not expect
 | Always-on listening | [Vosk](https://alphacephei.com/vosk/) speech recognition | On your machine, offline |
 | Wake word | Only utterances that **begin with "Computer"** are acted on | On your machine |
 | Answer | Claude (`claude-opus-5-5`), streamed, with optional web search | Claude API |
-| Voice | [Piper](https://github.com/rhasspy/piper) neural TTS + a ship-computer effects chain | On your machine, offline |
+| Voice | [Piper](https://github.com/rhasspy/piper) neural TTS + an effects chain | On your machine, offline |
 
 Audio never leaves your computer. Speech that doesn't start with the wake word is thrown
 away. Only the text of a "Computer, …" request is sent to Claude. The microphone is ignored
@@ -72,6 +72,7 @@ If you set the `ANTHROPIC_API_KEY` environment variable, the app uses that inste
 computer          # start listening
 computer say "All systems are functioning within normal parameters."   # test the voice
 computer say --out sample.wav "Test"   # write the voice to a file
+computer say --style ship "Test"       # hear the other voice style
 computer devices  # list microphones/speakers
 ```
 
@@ -90,9 +91,10 @@ effort = "low"                  # low = fastest replies; "medium"/"high" think h
 web_search = true
 conversation_timeout = 300      # seconds of silence before a fresh conversation
 
-voice = "en_US-amy-medium"      # any Piper voice: https://rhasspy.github.io/piper-samples/
-speaking_rate = 0.93            # below 1 is slower and more deliberate
-voice_effects = true            # intercom tone + room reverb
+voice_style = ""                # "officer" or "ship"; empty = match the persona
+voice = ""                      # any Piper voice (https://rhasspy.github.io/piper-samples/); empty = the style's
+speaking_rate = 0               # 0 = the style's rate; below 1 is slower
+voice_effects = true            # the style's effects chain
 chirps = true
 
 memory = true                   # long-term memory bank
@@ -116,14 +118,8 @@ To switch back to the original terse ship computer, set `persona = "computer"` i
 `config.toml`, or run `computer run --persona computer`. Set `user_name = "..."` to have the
 officer address you by name now and then.
 
-The bible suggests two voices for the officer. You can keep the ship-computer voice (the
-default), or give it a crew-member voice of its own:
-
-```toml
-voice = "en_US-ryan-high"   # or "en_GB-alan-medium"
-speaking_rate = 0.95
-voice_effects = false
-```
+The officer speaks in its own voice; the `computer` persona keeps the ship-computer voice.
+See [About the voice](#about-the-voice).
 
 ## Memory bank
 
@@ -170,19 +166,25 @@ new episodes are sent during consolidation.
 
 ## About the voice
 
-The voice is meant to evoke a TNG-style ship's computer: a clear, even female voice with
-unhurried pacing and a neutral, matter-of-fact way of speaking, coming over ship speakers.
-It's built from three parts:
+There are two voice styles. Each persona picks its own unless you set `voice_style`.
 
-- a stock Piper voice, slowed slightly and made steadier
-- an effects chain: a band-limited "intercom" tone, a faint metallic comb filter and a small
-  bright room reverb
-- a system prompt that keeps Claude terse and precise ("Affirmative.", "Unable to comply.",
-  "Please specify.")
+**Officer** (with the `officer` persona) is an android crew member speaking in the room. It
+uses a clear, mid-pitched American male voice, Piper's `en_US-ryan-high`, shaped to sound:
 
-It isn't a clone of any actor's voice, and the chirps are original tones. To change the
-sound, try other Piper voices (`en_US-lessac-medium` and `en_GB-jenny_dioco-medium` are good
-candidates), adjust `speaking_rate`, or turn `voice_effects` off.
+- **even:** regular, unhurried timing (Piper's phoneme-length variation turned down) and a
+  steady timbre
+- **precise:** rumble removed and a 3 to 5 kHz presence lift for crisp consonants
+- **composed:** loudness gently evened out, so the delivery stays flat and uninflected
+- **slightly synthetic:** a barely-there comb filter, and no room reverb
+
+**Ship** (with the `computer` persona) is the ship's computer over its speakers. It uses a
+clear female voice, `en_US-amy-medium`, slowed slightly, with an intercom tone, a faint
+metallic edge and a small bright room reverb.
+
+Both are evocations of a style, not clones of any actor's voice; the chirps are original
+tones. To adjust the sound, try another Piper voice: `en_US-joe-medium` or
+`en_GB-alan-medium` for the officer, `en_US-lessac-medium` for the ship. You can also change
+`speaking_rate`, or turn `voice_effects` off.
 
 ## Tests
 

@@ -1,16 +1,20 @@
-"""Speech output: a calm, precise "starship computer" voice.
+"""Speech output, in one of two voice styles.
 
-The voice is a stock Piper neural voice, run locally, then shaped with a light
-effects chain so it sounds like it comes from a ship's speakers rather than a
-person in the room:
+Both use a stock Piper neural voice, run locally, shaped by an effects chain.
 
-* slightly slower, deliberate pacing
-* band-limited "intercom" tone (rolls off rumble and hiss)
-* a faint short comb/flange for a synthetic sheen
-* a small, bright room reverb, as if from a bridge or corridor
+"officer" (used with the officer persona): an android crew member in the room.
+  * a clear, mid-pitched male voice (en_US-ryan-high)
+  * even, regular cadence: low phoneme-duration variation in Piper
+  * crisp diction: a presence lift, rumble removed
+  * evened-out loudness, for a composed, uninflected delivery
+  * a barely-there comb filter for a faint synthetic edge; no room reverb
 
-It is a style, not a copy of any real person's voice. Swap the Piper voice in
-config.toml (`voice = "..."`) to taste; see https://rhasspy.github.io/piper-samples/
+"ship" (used with the computer persona): the ship's computer over its speakers.
+  * a clear female voice (en_US-amy-medium), slightly slowed
+  * band-limited "intercom" tone, a faint metallic comb, a small bright room
+
+These are styles, not copies of any real person's voice. Override the Piper voice
+in config.toml (`voice = "..."`); see https://rhasspy.github.io/piper-samples/
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from __future__ import annotations
 import queue
 import re
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +64,59 @@ def _ship_computer_fx(audio: np.ndarray, sr: int) -> np.ndarray:
     # Normalise with a little headroom.
     m = float(np.max(np.abs(x))) or 1.0
     return (x / m * 0.85).astype(np.float32)
+
+
+def _officer_fx(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Android-officer chain: crisp, even and composed, with a faint synthetic edge."""
+    x = audio.astype(np.float32)
+
+    # Remove rumble; lift 3-5 kHz for precise consonants.
+    x = signal.sosfilt(signal.butter(2, 90, btype="highpass", fs=sr, output="sos"), x).astype(np.float32)
+    presence = signal.butter(2, [3000, min(5200, sr * 0.45)], btype="bandpass", fs=sr, output="sos")
+    x = x + 0.3 * signal.sosfilt(presence, x).astype(np.float32)
+
+    # Even out loudness (a slow envelope follower): an uninflected, composed delivery.
+    win = max(1, int(0.08 * sr))
+    env = np.sqrt(np.convolve(x * x, np.ones(win) / win, mode="same")) + 1e-4
+    target = float(np.percentile(env, 90))
+    gain = np.clip(target / env, 0.5, 2.0) ** 0.6
+    x = x * gain.astype(np.float32)
+
+    # A barely-there static comb (1.7 ms) for a faint synthetic sheen.
+    d = int(0.0017 * sr)
+    comb = np.copy(x)
+    comb[d:] += 0.1 * x[:-d]
+
+    # Soft limiter, then normalise.
+    y = np.tanh(comb * 1.4).astype(np.float32)
+    m = float(np.max(np.abs(y))) or 1.0
+    return (y / m * 0.85).astype(np.float32)
+
+
+@dataclass(frozen=True)
+class VoiceStyle:
+    voice: str
+    speaking_rate: float  # >1 is faster
+    noise_scale: float  # lower = steadier timbre
+    noise_w_scale: float  # lower = more regular timing
+    fx: Callable[[np.ndarray, int], np.ndarray]
+
+
+VOICE_STYLES = {
+    "officer": VoiceStyle("en_US-ryan-high", 1.0, 0.4, 0.3, _officer_fx),
+    "ship": VoiceStyle("en_US-amy-medium", 0.93, 0.5, 0.6, _ship_computer_fx),
+}
+
+PERSONA_VOICE_STYLE = {"officer": "officer", "computer": "ship"}
+
+
+def resolve_style(settings: Settings) -> tuple[VoiceStyle, str, float]:
+    """The voice style, Piper voice and speaking rate, after config overrides."""
+    name = settings.voice_style or PERSONA_VOICE_STYLE.get(settings.persona, "ship")
+    if name not in VOICE_STYLES:
+        raise SystemExit(f"Unknown voice_style '{name}'. Choose one of: {', '.join(VOICE_STYLES)}")
+    style = VOICE_STYLES[name]
+    return style, settings.voice or style.voice, settings.speaking_rate or style.speaking_rate
 
 
 # ----------------------------------------------------------------- chirps --
@@ -122,6 +181,7 @@ class Speaker:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.out_device = device_arg(settings.output_device)
+        self.style, self.voice_name, self.rate = resolve_style(settings)
         self._voice = None
         self._syn_config = None
         self._q: queue.Queue[tuple[str, object] | None] = queue.Queue()
@@ -138,7 +198,7 @@ class Speaker:
 
         voices_dir = DATA_DIR / "voices"
         voices_dir.mkdir(parents=True, exist_ok=True)
-        name = self.settings.voice
+        name = self.voice_name
         model = voices_dir / f"{name}.onnx"
         if not model.exists():
             print(f"[voice] Downloading Piper voice '{name}' (one time)...")
@@ -146,9 +206,9 @@ class Speaker:
             model = voices_dir / f"{name}.onnx"
         self._voice = PiperVoice.load(model)
         self._syn_config = SynthesisConfig(
-            length_scale=1.0 / max(0.5, self.settings.speaking_rate),
-            noise_scale=0.5,  # steadier, less "breathy" delivery
-            noise_w_scale=0.6,
+            length_scale=1.0 / max(0.5, self.rate),
+            noise_scale=self.style.noise_scale,
+            noise_w_scale=self.style.noise_w_scale,
         )
         self._thread.start()
 
@@ -175,7 +235,7 @@ class Speaker:
         sr = chunks[0].sample_rate
         audio = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32)
         if self.settings.voice_effects:
-            audio = _ship_computer_fx(audio, sr)
+            audio = self.style.fx(audio, sr)
         return audio, sr
 
     # -- internals --
