@@ -95,6 +95,9 @@ speaking_rate = 0.93            # below 1 is slower and more deliberate
 voice_effects = true            # intercom tone + room reverb
 chirps = true
 
+memory = true                   # long-term memory bank
+memory_path = ""                # default: memory.db in the app's data folder
+
 input_device = ""               # name or index from `computer devices`
 output_device = ""
 vosk_model = "vosk-model-small-en-us-0.15"   # larger models are more accurate: https://alphacephei.com/vosk/models
@@ -122,6 +125,49 @@ speaking_rate = 0.95
 voice_effects = false
 ```
 
+## Memory bank
+
+The computer remembers you between conversations. Its memory is a local SQLite database
+(`memory.db` in the app's data folder), organized like human memory:
+
+| Brain region | What it holds here |
+|---|---|
+| Prefrontal cortex | Working memory: the current conversation |
+| Hippocampus | Episodic memory: every exchange, with a time stamp |
+| Amygdala | A salience score on each episode: explicit "remember", personal and emotional content score higher |
+| Neocortex | Semantic memory: lasting facts ("The crew member's sister Ana lives in Lisbon.") |
+| Basal ganglia | Procedural memory: standing preferences ("prefers short answers"), always kept in mind |
+| Synapses | Weighted links between memories that were formed or recalled together |
+
+- **Encoding.** Every exchange is stored as an episode. Say "Computer, remember that …" and
+  it stores a memory right away.
+- **Recall.** Before each request, relevant memories and past exchanges are found by full-text
+  search, ranked by relevance, retention and importance, and widened along strong synapses.
+  They go to Claude as notes, not instructions. Recalling a memory strengthens it.
+- **Forgetting.** Each memory fades on a forgetting curve, retention = e^(−t/S). Its
+  stability S starts higher for important memories and grows each time it is recalled.
+- **Consolidation ("sleep").** When a conversation ends (after 5 idle minutes, "Computer,
+  reset", or quitting), Claude reviews the new episodes. It turns them into long-term memories
+  and updates any that have changed ("moved to Denver" replaces "lives in Boston"). Faded
+  trivia, and consolidated episodes older than 90 days, are then pruned.
+
+You can also manage it by voice: "Computer, what do you remember about me?" and "Computer,
+forget my old address" both work. Or from the command line:
+
+```bash
+computer memory                  # stats per region
+computer memory list             # every memory, with importance and retention
+computer memory search sister    # what a cue would recall
+computer memory remember "The crew member is allergic to peanuts."
+computer memory forget 12        # delete memory #12
+computer memory consolidate      # run "sleep" now
+computer memory wipe             # erase everything (asks to confirm)
+```
+
+Turn it off with `memory = false` in `config.toml`, or move it with `memory_path = "..."`.
+Memories stay on your machine. The relevant ones are sent to Claude with each request, and
+new episodes are sent during consolidation.
+
 ## About the voice
 
 The voice is meant to evoke a TNG-style ship's computer: a clear, even female voice with
@@ -145,7 +191,7 @@ pip install pytest && pytest
 ```
 
 The tests cover wake-word parsing, sentence streaming, text clean-up, the audio effects and
-the Claude request loop (using a fake client), and the persona's prompt and fixed lines. They need no microphone, speakers or network.
+the Claude request loop (using a fake client), the persona's prompt and fixed lines, and the memory bank (recall, forgetting, consolidation, tools). They need no microphone, speakers or network.
 
 ## Run it at login (optional)
 

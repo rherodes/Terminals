@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -10,6 +11,7 @@ from datetime import datetime
 import anthropic
 
 from .config import Settings
+from .memory import MEMORY_PROMPT, MEMORY_TOOLS, MemoryBank, run_memory_tool
 from .persona import get_persona
 
 RESET_PHRASES = re.compile(
@@ -18,24 +20,55 @@ RESET_PHRASES = re.compile(
 
 
 class Brain:
-    def __init__(self, client: anthropic.Anthropic, settings: Settings):
+    def __init__(self, client: anthropic.Anthropic, settings: Settings, memory: MemoryBank | None = None):
         self.client = client
         self.s = settings
+        self.memory = memory
         self.system_prompt = get_persona(settings.persona).prompt_for(settings.user_name)
+        if memory is not None:
+            self.system_prompt += "\n\n" + MEMORY_PROMPT
         self.messages: list[dict] = []
         self.exchanges = 0
         self.last_used = 0.0
         self.container: str | None = None
-        self.tools = (
-            [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3}]
-            if settings.web_search
-            else []
-        )
+        self._sleep_thread: threading.Thread | None = None
+        # Fixed order, so the prompt cache stays valid.
+        self.tools: list[dict] = list(MEMORY_TOOLS) if memory is not None else []
+        if settings.web_search:
+            self.tools.append({"type": "web_search_20260318", "name": "web_search", "max_uses": 3})
 
     def reset(self) -> None:
+        """End the conversation. Its episodes are consolidated in the background."""
+        had_conversation = bool(self.messages)
         self.messages = []
         self.exchanges = 0
         self.container = None
+        if had_conversation:
+            self.sleep(background=True)
+
+    def sleep(self, background: bool = False) -> dict | None:
+        """Consolidate new episodes into long-term memory."""
+        if self.memory is None:
+            return None
+        if self._sleep_thread and self._sleep_thread.is_alive():
+            if background:
+                return None
+            self._sleep_thread.join()
+        if not self.memory.unconsolidated():
+            return None
+
+        def work() -> dict | None:
+            try:
+                return self.memory.consolidate(self.client, self.s.model, self.s.effort)
+            except anthropic.APIError as e:
+                print(f"[memory] Consolidation postponed: {e}")
+                return None
+
+        if background:
+            self._sleep_thread = threading.Thread(target=work, name="sleep", daemon=True)
+            self._sleep_thread.start()
+            return None
+        return work()
 
     def _maybe_expire(self) -> None:
         # Conversations are append-only (Claude's thinking blocks must be passed back
@@ -58,24 +91,54 @@ class Brain:
         """
         self._maybe_expire()
         self.last_used = time.monotonic()
-        self.messages.append(
-            {"role": "user", "content": f"{self._context_line()}\n{request}"}
-        )
-        for _ in range(5):  # resume a paused server-tool turn a few times at most
-            message = self._stream_once(on_text)
+        content = self._context_line() + "\n"
+        if self.memory is not None:
+            recollection = self.memory.recall(request)
+            if recollection:
+                content += f"<memory>\n{recollection.render(self.memory.clock())}\n</memory>\n"
+        self.messages.append({"role": "user", "content": content + request})
+
+        spoken: list[str] = []
+
+        def emit(text: str) -> None:
+            spoken.append(text)
+            on_text(text)
+
+        status = "incomplete"
+        for _ in range(8):  # tool calls and paused server-tool turns, capped
+            message = self._stream_once(emit)
             self.messages.append({"role": "assistant", "content": message.content})
             container = getattr(message, "container", None)
             if container is not None:
                 self.container = container.id
-            if message.stop_reason != "pause_turn":
+            if message.stop_reason == "refusal":
+                status = "refusal"
                 break
+            if message.stop_reason == "pause_turn":
+                continue
+            tool_uses = [b for b in message.content if b.type == "tool_use"]
+            if message.stop_reason == "tool_use" and tool_uses:
+                self.messages.append({"role": "user", "content": [self._run_tool(b) for b in tool_uses]})
+                continue
+            # end_turn, or max_tokens (never run a possibly truncated tool call)
+            status = "ok"
+            break
+
         self.exchanges += 1
         self.last_used = time.monotonic()
-        if message.stop_reason == "refusal":
-            return "refusal"
-        if message.stop_reason == "pause_turn":
-            return "incomplete"
-        return "ok"
+        if self.memory is not None and status == "ok":
+            self.memory.encode_episode(request, " ".join("".join(spoken).split()))
+        return status
+
+    def _run_tool(self, block) -> dict:
+        if self.memory is None:
+            text, is_error = f"Unknown tool {block.name}", True
+        else:
+            text, is_error = run_memory_tool(self.memory, block.name, block.input)
+        result = {"type": "tool_result", "tool_use_id": block.id, "content": text}
+        if is_error:
+            result["is_error"] = True
+        return result
 
     def _stream_once(self, on_text: Callable[[str], None]):
         kwargs = dict(
@@ -93,13 +156,19 @@ class Brain:
             kwargs["tools"] = self.tools
         if self.container:
             kwargs["container"] = self.container
-        with self.client.beta.messages.stream(**kwargs) as stream:
-            for event in stream:
-                if event.type == "text":
-                    on_text(event.text)
-                elif event.type == "content_block_stop":
-                    on_text(" ")  # keep text from separate blocks from running together
-            return stream.get_final_message()
+        for attempt in range(2):
+            try:
+                with self.client.beta.messages.stream(**kwargs) as stream:
+                    for event in stream:
+                        if event.type == "text":
+                            on_text(event.text)
+                        elif event.type == "content_block_stop":
+                            on_text(" ")  # keep text from separate blocks from running together
+                    return stream.get_final_message()
+            except ValueError:
+                # A streamed tool input that could not be parsed as JSON; ask again once.
+                if attempt:
+                    raise
 
 
 _SENTENCE_END = re.compile(r"(.+?[.!?;:])(\s+|$)", re.S)

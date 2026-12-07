@@ -8,7 +8,7 @@ import sys
 import anthropic
 
 from . import auth
-from .config import CONFIG_FILE, load_settings
+from .config import CONFIG_FILE, load_settings, memory_path
 
 
 def run(args: argparse.Namespace) -> int:
@@ -29,7 +29,12 @@ def run(args: argparse.Namespace) -> int:
 
     speaker = Speaker(settings)
     speaker.load()
-    brain = Brain(auth.make_client(), settings)
+    memory = None
+    if settings.memory:
+        from .memory import MemoryBank
+
+        memory = MemoryBank(memory_path(settings))
+    brain = Brain(auth.make_client(), settings, memory)
     listener = Listener(settings, is_muted=speaker.busy.is_set)
 
     wake = settings.wake_word.capitalize()
@@ -88,7 +93,16 @@ def run(args: argparse.Namespace) -> int:
             # Wait until the answer has been spoken before listening again.
             speaker.wait()
     except KeyboardInterrupt:
-        print("\nOffline.")
+        print()
+    if memory is not None:
+        try:
+            print("Consolidating memories... (Ctrl+C to skip)")
+            if (result := brain.sleep()) is not None:
+                print(f"  {result['added']} memories formed from {result['episodes']} exchanges.")
+        except KeyboardInterrupt:
+            print("  Skipped; they will be consolidated next time.")
+        memory.close()
+    print("Offline.")
     return 0
 
 
@@ -107,6 +121,48 @@ def say(args: argparse.Namespace) -> int:
         speaker.chirp("listening")
         speaker.say(text)
         speaker.wait()
+    return 0
+
+
+def memory_cmd(args: argparse.Namespace) -> int:
+    import time
+
+    from .memory import MemoryBank
+
+    settings = load_settings()
+    path = memory_path(settings)
+    bank = MemoryBank(path)
+    now = time.time()
+    action = args.action
+
+    if action == "stats":
+        print(f"Memory bank: {path}")
+        for region, count in bank.stats().items():
+            print(f"  {region:15} {count}")
+    elif action == "list":
+        for m in bank.all_memories():
+            print(f"#{m.id:<4} {m.kind:10} importance {m.importance:.1f}  "
+                  f"retention {m.retention(now):.2f}  recalled {m.recall_count}x  {m.content}")
+    elif action == "search":
+        found = bank.recall(" ".join(args.terms), reinforce=False)
+        print(found.render(now) or "No matching memories.")
+    elif action == "forget":
+        for m in bank.forget([int(t) for t in args.terms]):
+            print(f"Forgot #{m.id}: {m.content}")
+    elif action == "remember":
+        m = bank.remember(" ".join(args.terms), "semantic", 0.9)
+        print(f"Stored #{m.id}: {m.content}")
+    elif action == "consolidate":
+        result = bank.consolidate(auth.make_client(), settings.model, settings.effort)
+        print(f"{result['added']} memories formed ({result['replaced']} replaced) from "
+              f"{result['episodes']} exchanges; {result['pruned']} items pruned.")
+    elif action == "wipe":
+        if input("Erase every memory and conversation record? Type 'erase' to confirm: ") == "erase":
+            bank.wipe()
+            print("Memory bank erased.")
+        else:
+            print("Nothing erased.")
+    bank.close()
     return 0
 
 
@@ -140,6 +196,12 @@ def main() -> None:
     s.add_argument("text", nargs="*")
     s.add_argument("--out", help="Write a WAV file instead of playing")
     s.set_defaults(func=say)
+
+    mem = sub.add_parser("memory", help="Inspect or manage the memory bank")
+    mem.add_argument("action", nargs="?", default="stats",
+                     choices=["stats", "list", "search", "remember", "forget", "consolidate", "wipe"])
+    mem.add_argument("terms", nargs="*", help="search words, text to remember, or memory IDs to forget")
+    mem.set_defaults(func=memory_cmd)
 
     sub.add_parser("devices", help="List audio devices").set_defaults(func=devices)
 

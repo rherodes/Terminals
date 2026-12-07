@@ -37,6 +37,10 @@ class Settings:
     max_exchanges: int = 30
     location: str = ""  # optional, e.g. "Seattle, WA" - helps with weather/local questions
 
+    # Memory bank (a local SQLite database, see memory.py). Empty path = default location.
+    memory: bool = True
+    memory_path: str = ""
+
     # Speech recognition (Vosk, runs offline)
     vosk_model: str = "vosk-model-small-en-us-0.15"
     input_device: str = ""  # sounddevice name or index; empty = system default
@@ -61,6 +65,10 @@ def load_settings(path: Path = CONFIG_FILE) -> Settings:
             else:
                 print(f"[config] Ignoring unknown setting '{key}' in {path}")
     return settings
+
+
+def memory_path(settings: Settings) -> Path:
+    return Path(settings.memory_path).expanduser() if settings.memory_path else DATA_DIR / "memory.db"
 
 
 def device_arg(value: str) -> int | str | None:
