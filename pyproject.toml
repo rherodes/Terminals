@@ -25,3 +25,6 @@ computer = "ship_computer.cli:main"
 
 [tool.setuptools]
 packages = ["ship_computer"]
+
+[tool.setuptools.package-data]
+ship_computer = ["*.html"]

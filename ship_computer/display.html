@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ship Computer — Status</title>
+<style>
+  :root {
+    --bg: #000;
+    --orange: #ff9c33;
+    --peach: #ffc68a;
+    --tan: #e8a868;
+    --lavender: #c79ad6;
+    --violet: #9c9cff;
+    --blue: #8fc4ff;
+    --sky: #b8dcff;
+    --red: #e0524a;
+    --gold: #ffcf4d;
+    --dim: #6b5a7a;
+    --text: #ffd9ad;
+
+    --side: clamp(96px, 13vw, 190px);
+    --arm: clamp(14px, 2.2vh, 26px);
+    --head: clamp(54px, 10vh, 104px);
+    --foot: clamp(40px, 7vh, 76px);
+    --inner: clamp(18px, 3vw, 40px);
+    --gap: 5px;
+    --font: "Antonio", "Oswald", "Bebas Neue", "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow",
+            "Helvetica Neue", "Inter", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+  body {
+    font-family: var(--font);
+    font-stretch: condensed;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    overflow: hidden;
+  }
+
+  /* ---------------------------------------------------------- frame */
+  .frame {
+    display: grid;
+    grid-template-columns: var(--side) 1fr;
+    grid-template-rows: var(--head) 1fr var(--foot);
+    height: 100vh;
+    padding: 10px 14px 10px 10px;
+    gap: 0 var(--gap);
+  }
+  .bar-row { grid-column: 1 / -1; display: flex; gap: var(--gap); align-items: flex-start; }
+  .bar-row.bottom { align-items: flex-end; }
+
+  .elbow {
+    position: relative;
+    flex: 0 0 calc(var(--side) + var(--inner));
+    height: 100%;
+    background: var(--orange);
+    transition: background 0.4s;
+  }
+  .elbow.top { border-top-left-radius: calc(var(--head) * 0.75); }
+  .elbow.bottom { border-bottom-left-radius: calc(var(--foot) * 0.9); background: var(--lavender); }
+  .elbow::after {               /* carves the inner curve */
+    content: "";
+    position: absolute;
+    right: 0;
+    width: var(--inner);
+    background: var(--bg);
+  }
+  .elbow.top::after { bottom: 0; height: calc(100% - var(--arm)); border-top-left-radius: var(--inner); }
+  .elbow.bottom::after { top: 0; height: calc(100% - var(--arm)); border-bottom-left-radius: var(--inner); }
+  .elbow .tag {
+    position: absolute; left: 14px; font-size: clamp(10px, 1.3vh, 14px); color: #000;
+  }
+  .elbow.top .tag { bottom: 6px; }
+  .elbow.bottom .tag { top: 6px; }
+
+  .seg { height: var(--arm); background: var(--peach); }
+  .seg.a { flex: 3; background: var(--orange); }
+  .seg.b { flex: 1; background: var(--lavender); }
+  .seg.c { flex: 0.4; background: var(--tan); }
+  .seg.d { flex: 2; background: var(--violet); }
+  .seg.e { flex: 0.6; background: var(--blue); }
+  .seg.fill { flex: 6; background: var(--peach); }
+  .cap { width: calc(var(--arm) * 1.6); height: var(--arm); border-radius: 0 999px 999px 0; background: var(--orange); }
+  .title {
+    font-size: calc(var(--arm) * 1.9);
+    line-height: var(--arm);
+    color: var(--orange);
+    white-space: nowrap;
+    padding: 0 6px;
+    margin-top: calc(var(--arm) * 0.05);
+  }
+  .bottom .title { font-size: calc(var(--arm) * 1.2); color: var(--lavender); }
+
+  /* -------------------------------------------------------- sidebar */
+  .side { display: flex; flex-direction: column; gap: var(--gap); padding: var(--gap) 0; min-height: 0; }
+  .blk {
+    background: var(--peach);
+    color: #000;
+    display: flex; align-items: flex-end; justify-content: flex-end;
+    padding: 4px 8px;
+    font-size: clamp(10px, 1.4vh, 15px);
+    min-height: 26px;
+  }
+  .blk.c1 { background: var(--violet); height: 9vh; }
+  .blk.c2 { background: var(--tan); height: 5vh; }
+  .blk.c3 { background: var(--blue); height: 13vh; }
+  .blk.c4 { background: var(--lavender); flex: 1; }
+  .blk.state { height: 15vh; font-size: clamp(14px, 2.4vh, 26px); background: var(--orange); transition: background 0.4s; }
+
+  /* ----------------------------------------------------------- main */
+  main {
+    min-height: 0;
+    padding: calc(var(--gap) * 2) 0 calc(var(--gap) * 2) clamp(8px, 1.4vw, 22px);
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "status  status"
+      "talk    talk"
+      "panels  panels"
+      "log     stream";
+    gap: clamp(8px, 1.6vh, 18px) clamp(10px, 1.6vw, 24px);
+  }
+
+  .status { grid-area: status; display: flex; align-items: center; gap: clamp(10px, 2vw, 30px); }
+  .state-word {
+    font-size: clamp(34px, 8vh, 92px);
+    line-height: 0.95;
+    color: var(--orange);
+    min-width: 5.6em;
+    transition: color 0.4s;
+  }
+  .state-sub { font-size: clamp(12px, 2vh, 22px); color: var(--lavender); }
+  .meter-wrap { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 120px; }
+  .meter-label { display: flex; justify-content: space-between; font-size: clamp(10px, 1.5vh, 15px); color: var(--blue); }
+  .meter { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: clamp(18px, 4vh, 42px); }
+  .meter i { background: #1c1622; border-radius: 2px; transition: background 0.08s; }
+  .meter i.on { background: var(--blue); }
+  .meter i.on.hot { background: var(--gold); }
+  .meter i.on.peak { background: var(--red); }
+
+  .talk { grid-area: talk; display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: start; }
+  .pill {
+    background: var(--violet);
+    color: #000;
+    border-radius: 999px;
+    padding: 2px 16px;
+    font-size: clamp(11px, 1.6vh, 16px);
+    white-space: nowrap;
+    text-align: right;
+    min-width: 8em;
+  }
+  .pill.resp { background: var(--orange); }
+  .talk .txt {
+    font-size: clamp(14px, 2.3vh, 26px);
+    text-transform: none;
+    letter-spacing: 0.01em;
+    color: var(--text);
+    min-height: 1.3em;
+    max-height: 5.6em;
+    overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  }
+  .talk .txt.req { color: var(--sky); }
+  .talk .txt .heard { color: var(--blue); }
+  .cursor { display: inline-block; width: 0.5em; height: 1em; background: var(--orange); vertical-align: -0.12em; margin-left: 2px; animation: blink 0.8s steps(1) infinite; }
+
+  .panels { grid-area: panels; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(8px, 1.4vw, 20px); min-height: 0; align-content: start; }
+  .panel h2 {
+    margin: 0 0 8px; font-weight: normal; font-size: clamp(12px, 1.8vh, 19px);
+    display: flex; align-items: center; gap: 6px; color: #000;
+  }
+  .panel h2 .lbl { background: var(--c, var(--lavender)); border-radius: 999px 0 0 999px; padding: 2px 10px 2px 14px; }
+  .panel h2 .rule { flex: 1; height: 0.9em; background: var(--c, var(--lavender)); border-radius: 0 999px 999px 0; }
+  .panel dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: clamp(11px, 1.7vh, 18px); }
+  .panel dt { color: var(--c, var(--lavender)); opacity: 0.85; }
+  .panel dd { margin: 0; text-align: right; color: var(--peach); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel dd.good { color: var(--blue); }
+  .panel dd.bad { color: var(--red); }
+  .panel dd.busy { color: var(--gold); animation: pulse 1.2s ease-in-out infinite; }
+
+  .log { grid-area: log; min-height: 0; display: flex; flex-direction: column; }
+  .log ol { list-style: none; margin: 0; padding: 0; overflow: hidden; flex: 1; font-size: clamp(10px, 1.5vh, 15px); }
+  .log li { display: grid; grid-template-columns: 5.2em 4.6em 1fr; gap: 8px; padding: 2px 0; border-bottom: 1px solid #1b1420; }
+  .log li .code { color: var(--dim); }
+  .log li .time { color: var(--violet); }
+  .log li .msg { color: var(--peach); text-transform: none; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log li.memory .msg { color: var(--lavender); }
+  .log li.claude .msg { color: var(--blue); }
+  .log li.alert .msg { color: var(--red); }
+  .log li:first-child { animation: arrive 0.6s ease-out; }
+
+  .stream { grid-area: stream; align-self: end; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 8px; font-size: clamp(9px, 1.25vh, 13px); color: var(--dim); }
+  .stream span:nth-child(3n) { color: var(--violet); }
+  .stream span:nth-child(7n) { color: var(--orange); }
+
+  /* ------------------------------------------------------ state colors */
+  body[data-state="standby"]    { --accent: var(--lavender); }
+  body[data-state="listening"]  { --accent: var(--blue); }
+  body[data-state="processing"] { --accent: var(--orange); }
+  body[data-state="speaking"]   { --accent: var(--gold); }
+  body[data-state="alert"],
+  body[data-state="offline"]    { --accent: var(--red); }
+  body[data-state="starting"]   { --accent: var(--violet); }
+  .state-word, .blk.state, .elbow.top { --x: 0; }
+  body[data-state] .state-word { color: var(--accent); }
+  body[data-state] .blk.state { background: var(--accent); }
+  body[data-state="alert"] .elbow.top,
+  body[data-state="offline"] .elbow.top { background: var(--red); }
+  body[data-state="listening"] .state-word { animation: pulse 1.4s ease-in-out infinite; }
+  body[data-state="processing"] .blk.state { animation: flash 0.7s steps(1) infinite; }
+  body[data-state="alert"] .state-word,
+  body[data-state="offline"] .state-word { animation: flash 0.9s steps(1) infinite; }
+
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes pulse { 50% { opacity: 0.45; } }
+  @keyframes flash { 50% { filter: brightness(0.45); } }
+  @keyframes arrive { from { background: #2a1d33; } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+  /* --------------------------------------------- small screens (800x480) */
+  @media (max-width: 1000px), (max-height: 560px) {
+    main {
+      grid-template-columns: 1fr;
+      grid-template-areas: "status" "talk" "panels" "log";
+      grid-template-rows: auto auto auto minmax(0, 1fr);
+    }
+    .stream { display: none; }
+    .state-word { min-width: 4.6em; }
+  }
+  @media (max-width: 640px) {
+    .panels { grid-template-columns: 1fr 1fr; }
+    .panel.systems { display: none; }
+  }
+</style>
+</head>
+<body data-state="starting">
+<div class="frame">
+  <div class="bar-row top">
+    <div class="elbow top"><span class="tag" id="tag-top">01-7047</span></div>
+    <div class="seg a"></div><div class="seg b"></div><div class="seg c"></div>
+    <div class="seg fill"></div><div class="seg e"></div>
+    <div class="title">Ship Computer</div>
+    <div class="cap"></div>
+  </div>
+
+  <nav class="side" aria-hidden="true">
+    <div class="blk state" id="side-state">Starting</div>
+    <div class="blk c1">02-Audio</div>
+    <div class="blk c2" id="side-persona">03-Officer</div>
+    <div class="blk c3">04-Memory</div>
+    <div class="blk c4" id="side-sd">05-0000</div>
+  </nav>
+
+  <main>
+    <section class="status">
+      <div>
+        <div class="state-word" id="state" aria-live="polite">Starting</div>
+        <div class="state-sub" id="state-sub">Initializing systems</div>
+      </div>
+      <div class="meter-wrap">
+        <div class="meter-label"><span>Audio input</span><span id="level-num">00</span></div>
+        <div class="meter" id="meter"></div>
+      </div>
+    </section>
+
+    <section class="talk">
+      <div class="pill">Request</div>
+      <div class="txt req" id="request">—</div>
+      <div class="pill resp">Response</div>
+      <div class="txt" id="response">—</div>
+    </section>
+
+    <section class="panels">
+      <div class="panel" style="--c: var(--violet)">
+        <h2><span class="lbl">Session</span><span class="rule"></span></h2>
+        <dl>
+          <dt>Persona</dt><dd id="persona">—</dd>
+          <dt>Voice</dt><dd id="voice">—</dd>
+          <dt>Model</dt><dd id="model">—</dd>
+          <dt>Effort</dt><dd id="effort">—</dd>
+          <dt>Exchanges</dt><dd id="exchanges">0</dd>
+          <dt>Context</dt><dd id="context">—</dd>
+        </dl>
+      </div>
+      <div class="panel" style="--c: var(--lavender)">
+        <h2><span class="lbl">Memory bank</span><span class="rule"></span></h2>
+        <dl>
+          <dt>Episodes</dt><dd id="m-episodes">—</dd>
+          <dt>Facts</dt><dd id="m-semantic">—</dd>
+          <dt>Habits</dt><dd id="m-procedural">—</dd>
+          <dt>Synapses</dt><dd id="m-synapses">—</dd>
+          <dt>Pending</dt><dd id="m-pending">—</dd>
+          <dt>Sleep cycle</dt><dd id="m-sleep">—</dd>
+        </dl>
+      </div>
+      <div class="panel systems" style="--c: var(--blue)">
+        <h2><span class="lbl">Systems</span><span class="rule"></span></h2>
+        <dl>
+          <dt>Claude link</dt><dd id="link">—</dd>
+          <dt>Latency</dt><dd id="latency">—</dd>
+          <dt>Web search</dt><dd id="web">—</dd>
+          <dt>Uptime</dt><dd id="uptime">—</dd>
+          <dt>Display</dt><dd id="display">—</dd>
+          <dt>Fault</dt><dd id="fault">None</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="log panel" style="--c: var(--tan)">
+      <h2><span class="lbl">Event log</span><span class="rule"></span></h2>
+      <ol id="log"></ol>
+    </section>
+
+    <section class="stream" id="stream" aria-hidden="true"></section>
+  </main>
+
+  <div class="bar-row bottom">
+    <div class="elbow bottom"><span class="tag">06-1701</span></div>
+    <div class="seg d"></div><div class="seg c"></div><div class="seg fill"></div>
+    <div class="seg b"></div>
+    <div class="title" id="clock">--:--:--</div>
+    <div class="cap" style="background: var(--lavender)"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const STATES = {
+    starting:   ["Starting",   "Initializing systems"],
+    standby:    ["Standby",    "Awaiting “{wake}”"],
+    listening:  ["Listening",  "Go ahead"],
+    processing: ["Working",    "Processing request"],
+    speaking:   ["Responding", "Transmitting reply"],
+    alert:      ["Alert",      "{error}"],
+    offline:    ["No signal",  "Connection to the computer lost"],
+  };
+  let S = null, offset = 0, connected = false;
+
+  // Audio meter segments.
+  const meter = $("meter");
+  for (let i = 0; i < 24; i++) meter.appendChild(document.createElement("i"));
+  const segs = [...meter.children];
+
+  const pad = (n, w = 2) => String(Math.floor(n)).padStart(w, "0");
+  const dur = (s) => {
+    s = Math.max(0, s);
+    const h = s / 3600, m = (s % 3600) / 60;
+    return h >= 1 ? `${pad(h)}h ${pad(m)}m` : `${pad(m)}m ${pad(s % 60)}s`;
+  };
+  const clockStr = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const set = (id, text, cls) => { const el = $(id); el.textContent = text; if (cls !== undefined) el.className = cls; };
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "—");
+
+  function stardate(d) {
+    // A decorative, continuously rising number.
+    const start = Date.UTC(d.getUTCFullYear(), 0, 1);
+    const frac = (d - start) / (Date.UTC(d.getUTCFullYear() + 1, 0, 1) - start);
+    return (1000 * (d.getUTCFullYear() - 1946) + 1000 * frac).toFixed(1);
+  }
+
+  function render() {
+    if (!S) return;
+    const state = connected ? S.state : "offline";
+    document.body.dataset.state = state;
+    const [word, sub] = STATES[state] || [state, ""];
+    set("state", word);
+    set("side-state", word);
+    set("state-sub", sub.replace("{wake}", cap(S.wake_word)).replace("{error}", S.last_error || "Fault detected"));
+
+    // Request / response.
+    const req = $("request");
+    if (S.heard && state === "listening") {
+      req.innerHTML = "";
+      const h = document.createElement("span");
+      h.className = "heard";
+      h.textContent = S.heard;
+      req.appendChild(h);
+    } else {
+      req.textContent = S.request || "—";
+    }
+    const resp = $("response");
+    resp.textContent = S.response || (state === "processing" ? "" : "—");
+    if (state === "processing" || state === "speaking") {
+      const c = document.createElement("span"); c.className = "cursor"; resp.appendChild(c);
+    }
+
+    // Session.
+    set("persona", cap(S.persona));
+    set("side-persona", "03-" + cap(S.persona || "—"));
+    set("voice", S.voice || "—");
+    set("model", S.model || "—");
+    set("effort", cap(S.effort));
+    set("exchanges", pad(S.exchanges || 0));
+
+    // Memory.
+    const m = S.memory || {};
+    const mem = (id, v) => set(id, S.memory_enabled ? (v ?? "—") : "Off");
+    mem("m-episodes", m.episodes);
+    mem("m-semantic", m.semantic);
+    mem("m-procedural", m.procedural);
+    mem("m-synapses", m.synapses);
+    mem("m-pending", m.unconsolidated);
+    if (!S.memory_enabled) set("m-sleep", "Off", "");
+    else if (S.sleeping) set("m-sleep", "Consolidating", "busy");
+    else set("m-sleep", "Idle", "good");
+
+    // Systems.
+    const link = { online: ["Online", "good"], offline: ["Offline", "bad"], unauthorized: ["Unauthorized", "bad"] }[S.link]
+      || ["Standing by", ""];
+    set("link", link[0], link[1]);
+    set("latency", S.latency_ms != null ? `${S.latency_ms} ms` : "—");
+    set("web", S.web_search ? "Enabled" : "Disabled");
+    set("fault", S.last_error || "None", S.last_error ? "bad" : "good");
+    set("display", connected ? "Linked" : "Lost", connected ? "good" : "bad");
+
+    // Log.
+    const ol = $("log");
+    const html = (S.log || []).map((e) => {
+      const t = new Date(e.t * 1000);
+      const li = document.createElement("li");
+      li.className = e.kind;
+      li.innerHTML = '<span class="code"></span><span class="time"></span><span class="msg"></span>';
+      li.children[0].textContent = e.code;
+      li.children[1].textContent = clockStr(t);
+      li.children[2].textContent = e.msg;
+      return li;
+    });
+    if (ol.firstChild?.dataset.key !== String(S.log?.[0]?.t)) {
+      ol.replaceChildren(...html);
+      if (ol.firstChild) ol.firstChild.dataset.key = String(S.log[0].t);
+    }
+    renderLevel();
+  }
+
+  function renderLevel() {
+    const level = connected && S ? S.level || 0 : 0;
+    const lit = Math.round(level * segs.length);
+    segs.forEach((s, i) => {
+      s.className = i < lit ? (i >= 21 ? "on peak" : i >= 16 ? "on hot" : "on") : "";
+    });
+    set("level-num", pad(level * 99));
+  }
+
+  function tick() {
+    const now = new Date();
+    set("clock", clockStr(now));
+    set("side-sd", "05-" + stardate(now));
+    if (!S) return;
+    const serverNow = Date.now() / 1000 + offset;
+    set("uptime", dur(serverNow - S.started));
+    if (S.exchanges && S.last_exchange) {
+      const left = S.conversation_timeout - (serverNow - S.last_exchange);
+      set("context", left > 0 ? `Clears in ${dur(left)}` : "Clear");
+    } else {
+      set("context", "Clear");
+    }
+  }
+
+  // Decorative data stream.
+  const stream = $("stream");
+  for (let i = 0; i < 18; i++) stream.appendChild(document.createElement("span"));
+  function churn() {
+    for (const s of stream.children) {
+      if (Math.random() < 0.35) s.textContent = pad(Math.random() * 99) + "-" + pad(Math.random() * 9999, 4);
+    }
+  }
+  churn(); setInterval(churn, 900);
+
+  function connect() {
+    const es = new EventSource("events");
+    es.onmessage = (ev) => {
+      const next = JSON.parse(ev.data);
+      offset = next.server_time - Date.now() / 1000;
+      connected = true;
+      S = next;
+      render();
+    };
+    es.onerror = () => {
+      connected = false;
+      if (S) render();
+    };
+  }
+
+  connect();
+  tick(); setInterval(tick, 1000);
+})();
+</script>
+</body>
+</html>

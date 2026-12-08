@@ -295,7 +295,8 @@ class MemoryBank:
             return cur.lastrowid
 
     def unconsolidated(self) -> list[Episode]:
-        rows = self.db.execute("SELECT * FROM episodes WHERE consolidated = 0 ORDER BY ts").fetchall()
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM episodes WHERE consolidated = 0 ORDER BY ts").fetchall()
         return [_episode(r) for r in rows]
 
     # -- neocortex --
@@ -506,6 +507,10 @@ class MemoryBank:
 
     def stats(self) -> dict:
         one = lambda sql: self.db.execute(sql).fetchone()[0]  # noqa: E731
+        with self.lock:
+            return self._stats(one)
+
+    def _stats(self, one) -> dict:
         return {
             "episodes": one("SELECT COUNT(*) FROM episodes"),
             "unconsolidated": one("SELECT COUNT(*) FROM episodes WHERE consolidated = 0"),

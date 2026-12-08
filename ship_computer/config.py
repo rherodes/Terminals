@@ -41,6 +41,13 @@ class Settings:
     memory: bool = True
     memory_path: str = ""
 
+    # Status display (a local web page). Use display_host = "0.0.0.0" to view it
+    # from another device on your network; it shows your requests, so take care.
+    display: bool = True
+    display_host: str = "127.0.0.1"
+    display_port: int = 8047
+    display_open_browser: bool = True
+
     # Speech recognition (Vosk, runs offline)
     vosk_model: str = "vosk-model-small-en-us-0.15"
     input_device: str = ""  # sounddevice name or index; empty = system default

@@ -32,6 +32,9 @@ class Brain:
         self.last_used = 0.0
         self.container: str | None = None
         self._sleep_thread: threading.Thread | None = None
+        # Hook for the status display: on_event(kind, **details).
+        self.on_event: Callable[..., None] = lambda kind, **details: None
+        self.sleeping = False
         # Fixed order, so the prompt cache stays valid.
         self.tools: list[dict] = list(MEMORY_TOOLS) if memory is not None else []
         if settings.web_search:
@@ -40,6 +43,8 @@ class Brain:
     def reset(self) -> None:
         """End the conversation. Its episodes are consolidated in the background."""
         had_conversation = bool(self.messages)
+        if had_conversation:
+            self.on_event("reset")
         self.messages = []
         self.exchanges = 0
         self.container = None
@@ -58,11 +63,18 @@ class Brain:
             return None
 
         def work() -> dict | None:
+            self.sleeping = True
+            self.on_event("sleep_start")
             try:
-                return self.memory.consolidate(self.client, self.s.model, self.s.effort)
+                result = self.memory.consolidate(self.client, self.s.model, self.s.effort)
+                self.on_event("sleep_done", **result)
+                return result
             except anthropic.APIError as e:
                 print(f"[memory] Consolidation postponed: {e}")
+                self.on_event("sleep_failed", error=str(e))
                 return None
+            finally:
+                self.sleeping = False
 
         if background:
             self._sleep_thread = threading.Thread(target=work, name="sleep", daemon=True)
@@ -94,6 +106,7 @@ class Brain:
         content = self._context_line() + "\n"
         if self.memory is not None:
             recollection = self.memory.recall(request)
+            self.on_event("recall", memories=len(recollection.memories), episodes=len(recollection.episodes))
             if recollection:
                 content += f"<memory>\n{recollection.render(self.memory.clock())}\n</memory>\n"
         self.messages.append({"role": "user", "content": content + request})
@@ -116,6 +129,9 @@ class Brain:
                 break
             if message.stop_reason == "pause_turn":
                 continue
+            searches = sum(1 for b in message.content if b.type == "server_tool_use")
+            if searches:
+                self.on_event("search", count=searches)
             tool_uses = [b for b in message.content if b.type == "tool_use"]
             if message.stop_reason == "tool_use" and tool_uses:
                 self.messages.append({"role": "user", "content": [self._run_tool(b) for b in tool_uses]})
@@ -128,6 +144,7 @@ class Brain:
         self.last_used = time.monotonic()
         if self.memory is not None and status == "ok":
             self.memory.encode_episode(request, " ".join("".join(spoken).split()))
+            self.on_event("encoded")
         return status
 
     def _run_tool(self, block) -> dict:
@@ -135,6 +152,7 @@ class Brain:
             text, is_error = f"Unknown tool {block.name}", True
         else:
             text, is_error = run_memory_tool(self.memory, block.name, block.input)
+            self.on_event("tool", name=block.name, result=text, error=is_error)
         result = {"type": "tool_result", "tool_use_id": block.id, "content": text}
         if is_error:
             result["is_error"] = True

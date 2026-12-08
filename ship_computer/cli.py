@@ -1,4 +1,4 @@
-"""Command line: `computer run | link | unlink | status | say | devices`."""
+"""Command line: `computer run | link | unlink | status | say | memory | display | devices`."""
 
 from __future__ import annotations
 
@@ -11,8 +11,32 @@ from . import auth
 from .config import CONFIG_FILE, load_settings, memory_path
 
 
+def start_display(settings, board):
+    """Start the status display server, if enabled. Returns it, or None."""
+    if not settings.display:
+        return None
+    from .display import DisplayServer
+
+    try:
+        server = DisplayServer(board, settings.display_host, settings.display_port).start()
+    except OSError as e:
+        print(f"[display] Could not start the status display on port {settings.display_port}: {e}")
+        return None
+    print(f"Status display: {server.url}")
+    if settings.display_host not in ("127.0.0.1", "localhost"):
+        print("[display] Warning: the display is reachable from your network and shows your requests.")
+    if settings.display_open_browser:
+        import webbrowser
+
+        webbrowser.open(server.url)
+    return server
+
+
 def run(args: argparse.Namespace) -> int:
+    import time
+
     from .brain import RESET_PHRASES, Brain, SentenceChunker
+    from .display import StatusBoard
     from .listener import Listener
     from .persona import get_persona
     from .voice import Speaker
@@ -22,50 +46,107 @@ def run(args: argparse.Namespace) -> int:
         settings.web_search = False
     if args.persona:
         settings.persona = args.persona
+    if args.no_display:
+        settings.display = False
     lines = get_persona(settings.persona).lines
 
+    board = StatusBoard(
+        wake_word=settings.wake_word, persona=settings.persona, model=settings.model,
+        effort=settings.effort, web_search=settings.web_search,
+        conversation_timeout=settings.conversation_timeout, memory_enabled=settings.memory,
+    )
+    display = start_display(settings, board)
+
     if auth.check_link() != 0:
+        board.update(state="alert", link="unauthorized", last_error="Not linked to a Claude account")
         return 1
+    board.update(link="online")
 
     speaker = Speaker(settings)
     speaker.load()
+    board.update(voice=speaker.voice_name)
     memory = None
     if settings.memory:
         from .memory import MemoryBank
 
         memory = MemoryBank(memory_path(settings))
+        board.update(memory=memory.stats())
     brain = Brain(auth.make_client(), settings, memory)
     listener = Listener(settings, is_muted=speaker.busy.is_set)
 
+    def on_brain_event(kind: str, **d) -> None:
+        if kind == "recall" and (d["memories"] or d["episodes"]):
+            board.log(f"Recalled {d['memories']} memories and {d['episodes']} past exchanges.", "memory")
+        elif kind == "tool":
+            board.log(f"{d['name'].capitalize()}: {d['result']}", "alert" if d["error"] else "memory")
+            if memory is not None:
+                board.update(memory=memory.stats())
+        elif kind == "search":
+            board.log("Searching the web.", "claude")
+        elif kind == "encoded" and memory is not None:
+            board.update(memory=memory.stats())
+        elif kind == "reset":
+            board.update(exchanges=0, last_exchange=0.0)
+            board.log("Conversation cleared.", "info")
+        elif kind == "sleep_start":
+            board.update(sleeping=True)
+            board.log("Sleep cycle: consolidating memories.", "memory")
+        elif kind == "sleep_done":
+            board.update(sleeping=False, memory=memory.stats() if memory else {})
+            board.log(f"Sleep cycle complete: {d['added']} formed, {d['replaced']} replaced, "
+                      f"{d['pruned']} pruned.", "memory")
+        elif kind == "sleep_failed":
+            board.update(sleeping=False)
+            board.log("Sleep cycle postponed: " + d["error"], "alert")
+
+    brain.on_event = on_brain_event
+    listener.on_level = lambda level: board.update(level=round(level, 2))
+    listener.on_heard = lambda text: board.update(heard=text)
+
     wake = settings.wake_word.capitalize()
     print(f"\nOnline. Say \"{wake}, ...\" followed by your request. Ctrl+C to quit.\n")
+    board.update(state="speaking")
+    board.log("Systems online.", "info")
     speaker.say(lines["startup"])
     speaker.wait()
+    board.update(state="standby")
 
     try:
         for event in listener.events():
             if event.kind == "wake":
                 speaker.chirp("listening")
+                board.update(state="listening", heard=settings.wake_word)
+                board.log("Wake word detected.", "info")
                 continue
             if event.kind == "timeout":
                 speaker.chirp("cancel")
+                board.update(state="standby", heard="")
                 continue
 
             request = event.text
             print(f"> {wake}, {request}")
+            board.update(state="processing", request=request, heard="", response="")
             if RESET_PHRASES.match(request):
                 brain.reset()
+                board.update(state="speaking", response=lines["reset"])
                 speaker.say(lines["reset"])
+                speaker.wait()
+                board.update(state="standby")
                 continue
 
             speaker.chirp("working")
             chunker = SentenceChunker()
             printed = []
+            started = time.monotonic()
 
             def on_text(text: str) -> None:
+                if not printed and text.strip():
+                    board.update(latency_ms=int((time.monotonic() - started) * 1000))
                 printed.append(text)
                 print(text, end="", flush=True)
+                board.append("response", text)
                 for sentence in chunker.feed(text):
+                    board.update(state="speaking")
                     speaker.say(sentence)
 
             try:
@@ -81,17 +162,26 @@ def run(args: argparse.Namespace) -> int:
                 status = "offline"
 
             for sentence in chunker.flush():
+                board.update(state="speaking")
                 speaker.say(sentence)
             print()
 
             spoken_failure = lines.get(status) if status != "ok" else None
             if spoken_failure:
+                link = {"auth": "unauthorized", "offline": "offline"}.get(status, "online")
+                board.update(state="alert", last_error=spoken_failure, link=link)
+                board.log(spoken_failure, "alert")
                 speaker.chirp("error")
                 speaker.say(spoken_failure)
-            elif not "".join(printed).strip():
-                speaker.say(lines["done"])
+            else:
+                board.update(link="online", last_error="", exchanges=brain.exchanges, last_exchange=time.time())
+                board.log("Exchange complete.", "claude")
+                if not "".join(printed).strip():
+                    board.update(state="speaking", response=lines["done"])
+                    speaker.say(lines["done"])
             # Wait until the answer has been spoken before listening again.
             speaker.wait()
+            board.update(state="standby")
     except KeyboardInterrupt:
         print()
     if memory is not None:
@@ -102,7 +192,42 @@ def run(args: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             print("  Skipped; they will be consolidated next time.")
         memory.close()
+    board.update(state="offline", link="offline")
+    if display is not None:
+        display.stop()
     print("Offline.")
+    return 0
+
+
+def display_demo(args: argparse.Namespace) -> int:
+    import threading
+
+    from .display import DisplayServer, StatusBoard, run_demo
+    from .voice import resolve_style
+
+    settings = load_settings()
+    _, voice, _ = resolve_style(settings)
+    board = StatusBoard(
+        wake_word=settings.wake_word, persona=settings.persona, model=settings.model,
+        effort=settings.effort, web_search=settings.web_search, voice=voice,
+        conversation_timeout=settings.conversation_timeout,
+    )
+    try:
+        server = DisplayServer(board, settings.display_host, args.port or settings.display_port).start()
+    except OSError as e:
+        print(f"Could not start the display: {e}. Try another port with --port.")
+        return 1
+    print(f"Status display preview (simulated activity): {server.url}\nCtrl+C to stop.")
+    if not args.no_browser:
+        import webbrowser
+
+        webbrowser.open(server.url)
+    stop = threading.Event()
+    try:
+        run_demo(board, stop)
+    except KeyboardInterrupt:
+        pass
+    server.stop()
     return 0
 
 
@@ -184,6 +309,7 @@ def main() -> None:
     r = sub.add_parser("run", help="Start listening for \"Computer, ...\" (default)")
     r.add_argument("--no-web", action="store_true", help="Disable web search")
     r.add_argument("--persona", choices=["officer", "computer"], help="Override the configured persona")
+    r.add_argument("--no-display", action="store_true", help="Do not start the status display")
     r.set_defaults(func=run)
 
     link = sub.add_parser("link", help="Link a Claude account")
@@ -206,6 +332,11 @@ def main() -> None:
                      choices=["stats", "list", "search", "remember", "forget", "consolidate", "wipe"])
     mem.add_argument("terms", nargs="*", help="search words, text to remember, or memory IDs to forget")
     mem.set_defaults(func=memory_cmd)
+
+    dd = sub.add_parser("display", help="Preview the status display with simulated activity")
+    dd.add_argument("--port", type=int, help="Port to serve on")
+    dd.add_argument("--no-browser", action="store_true", help="Do not open a browser")
+    dd.set_defaults(func=display_demo)
 
     sub.add_parser("devices", help="List audio devices").set_defaults(func=devices)
 

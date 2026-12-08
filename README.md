@@ -73,6 +73,7 @@ computer          # start listening
 computer say "All systems are functioning within normal parameters."   # test the voice
 computer say --out sample.wav "Test"   # write the voice to a file
 computer say --style ship "Test"       # hear the other voice style
+computer display  # preview the status display with simulated activity
 computer devices  # list microphones/speakers
 ```
 
@@ -97,6 +98,11 @@ speaking_rate = 0               # 0 = the style's rate; below 1 is slower
 voice_effects = true            # the style's effects chain
 chirps = true
 
+display = true                  # status page at http://127.0.0.1:8047/
+display_host = "127.0.0.1"      # "0.0.0.0" to view it from other devices on your network
+display_port = 8047
+display_open_browser = true
+
 memory = true                   # long-term memory bank
 memory_path = ""                # default: memory.db in the app's data folder
 
@@ -120,6 +126,33 @@ officer address you by name now and then.
 
 The officer speaks in its own voice; the `computer` persona keeps the ship-computer voice.
 See [About the voice](#about-the-voice).
+
+## Status display
+
+When you run `computer`, a status page opens in your browser at http://127.0.0.1:8047/.
+It's styled like a starship console: a black screen with rounded orange, peach and lavender
+frames. It updates live and shows:
+
+![Status display](docs/status-display.png)
+
+
+- **State:** a large, color-coded word: Standby, Listening, Working, Responding or Alert
+- **Audio input:** a level meter for the microphone
+- **Request and response:** your words as they're recognized, and the reply as it streams in
+- **Session:** persona, voice, model, effort, exchanges, and when the conversation clears
+- **Memory bank:** episodes, facts, habits, synapses, pending consolidation, sleep cycle
+- **Systems:** Claude link, response latency, web search, uptime, faults
+- **Event log:** wake words, memory recalls and stores, searches, errors
+
+To preview it without a microphone or account, run `computer display`, which plays simulated
+activity.
+
+It's laid out for a desktop screen and also for small displays such as an 800×480 Raspberry Pi
+touchscreen. For a wall panel, open it full screen: `chromium --kiosk http://127.0.0.1:8047/`.
+
+The page loads nothing from the internet and, by default, only this computer can open it. To
+view it from a tablet on your network, set `display_host = "0.0.0.0"`. Anyone on that network
+can then see your requests. Turn it off with `display = false` or `computer run --no-display`.
 
 ## Memory bank
 
@@ -193,7 +226,7 @@ pip install pytest && pytest
 ```
 
 The tests cover wake-word parsing, sentence streaming, text clean-up, the audio effects and
-the Claude request loop (using a fake client), the persona's prompt and fixed lines, and the memory bank (recall, forgetting, consolidation, tools). They need no microphone, speakers or network.
+the Claude request loop (using a fake client), the persona's prompt and fixed lines, the memory bank (recall, forgetting, consolidation, tools), and the status display (state, server, live updates). They need no microphone, speakers or network.
 
 ## Run it at login (optional)
 
