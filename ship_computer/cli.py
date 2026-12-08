@@ -48,6 +48,8 @@ def run(args: argparse.Namespace) -> int:
         settings.persona = args.persona
     if args.no_display:
         settings.display = False
+    if args.no_browser:
+        settings.display_open_browser = False
     lines = get_persona(settings.persona).lines
 
     board = StatusBoard(
@@ -310,12 +312,15 @@ def main() -> None:
     r.add_argument("--no-web", action="store_true", help="Disable web search")
     r.add_argument("--persona", choices=["officer", "computer"], help="Override the configured persona")
     r.add_argument("--no-display", action="store_true", help="Do not start the status display")
+    r.add_argument("--no-browser", action="store_true", help="Serve the status display but do not open a browser")
     r.set_defaults(func=run)
 
     link = sub.add_parser("link", help="Link a Claude account")
     link.add_argument("--api-key", action="store_true",
                       help="Store an API key in the system keychain instead of browser sign-in")
-    link.set_defaults(func=lambda a: auth.link_with_api_key() if a.api_key
+    link.add_argument("--file", action="store_true",
+                      help="With --api-key: store the key in a private file (for background services)")
+    link.set_defaults(func=lambda a: auth.link_with_api_key(a.file) if a.api_key
                       else (auth.link_with_browser() or auth.check_link()))
 
     sub.add_parser("unlink", help="Remove the stored API key").set_defaults(func=lambda a: auth.unlink())

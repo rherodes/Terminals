@@ -6,7 +6,9 @@ Two ways to link, in order of preference:
    Claude Console account (platform.claude.com) and stores a profile that the
    Anthropic SDK picks up automatically. No API key to copy around.
 2. An API key from https://platform.claude.com/settings/keys, stored in the
-   operating system's keychain (never in a plain file).
+   operating system's keychain. Where there is no keychain (common on Raspberry
+   Pi OS and servers), or with `--file`, it is stored in a file only your user
+   can read, so a background service can use it too.
 
 An ANTHROPIC_API_KEY environment variable, if set, is also honoured.
 """
@@ -22,15 +24,37 @@ import anthropic
 import keyring
 import keyring.errors
 
+from .config import CONFIG_DIR
+
 KEYRING_SERVICE = "ship-computer"
 KEYRING_USER = "anthropic-api-key"
+KEY_FILE = CONFIG_DIR / "api-key"
+
+
+def _keyring_key() -> str | None:
+    try:
+        return keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
+    except Exception:  # no backend, locked keychain, no D-Bus session...
+        return None
+
+
+def _file_key() -> str | None:
+    try:
+        return KEY_FILE.read_text().strip() or None
+    except OSError:
+        return None
 
 
 def stored_api_key() -> str | None:
-    try:
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
-    except keyring.errors.KeyringError:
-        return None
+    return _keyring_key() or _file_key()
+
+
+def _save_key_file(key: str) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key + "\n")
+    os.chmod(KEY_FILE, 0o600)
 
 
 def make_client() -> anthropic.Anthropic:
@@ -61,27 +85,37 @@ def link_with_browser() -> int:
     return subprocess.call([ant, "auth", "login"])
 
 
-def link_with_api_key() -> int:
+def link_with_api_key(use_file: bool = False) -> int:
     print("Create a key at https://platform.claude.com/settings/keys")
     key = getpass.getpass("Paste your Anthropic API key (input hidden): ").strip()
     if not key:
         print("No key entered; nothing changed.")
         return 1
-    try:
-        keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key)
-    except keyring.errors.KeyringError as e:
-        print(f"Could not save to the system keychain: {e}")
-        print("Set ANTHROPIC_API_KEY in your environment instead.")
-        return 1
-    print("Key saved to the system keychain.")
+    if not use_file:
+        try:
+            keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key)
+            print("Key saved to the system keychain.")
+            return check_link()
+        except Exception as e:
+            print(f"No usable system keychain ({type(e).__name__}).")
+    _save_key_file(key)
+    print(f"Key saved to {KEY_FILE} (readable only by you).")
     return check_link()
 
 
 def unlink() -> int:
+    removed = False
     try:
         keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
         print("Removed the stored API key from the system keychain.")
-    except keyring.errors.PasswordDeleteError:
+        removed = True
+    except Exception:
+        pass
+    if KEY_FILE.exists():
+        KEY_FILE.unlink()
+        print(f"Removed {KEY_FILE}.")
+        removed = True
+    if not removed:
         print("No stored API key to remove.")
     if shutil.which("ant"):
         print("To sign out of a browser sign-in as well, run:  ant auth logout")
@@ -107,7 +141,9 @@ def check_link() -> int:
         "ANTHROPIC_API_KEY environment variable"
         if os.environ.get("ANTHROPIC_API_KEY")
         else "API key in system keychain"
-        if stored_api_key()
+        if _keyring_key()
+        else f"API key in {KEY_FILE}"
+        if _file_key()
         else "Claude sign-in profile (ant auth login)"
     )
     print(f"Linked to Claude via {source}.")

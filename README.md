@@ -43,11 +43,40 @@ pip install -e .
 
 The speech model (~40 MB) and voice (~60 MB) download automatically the first time you run it.
 
+### Raspberry Pi
+
+On a Raspberry Pi 4 or 5 running **64-bit** Raspberry Pi OS (Bookworm or newer), a setup
+script does everything:
+
+```bash
+git clone <this repository> && cd Terminals
+./scripts/setup-raspberry-pi.sh            # interactive; add --yes to accept the defaults
+./scripts/setup-raspberry-pi.sh --dry-run  # see what it would do first
+```
+
+It checks the system, then:
+
+1. installs PortAudio and the ALSA tools, and creates `.venv` with the app
+2. downloads the speech model and both voices
+3. installs the Antonio font for the status display
+4. finds your USB microphone and speaker. On Raspberry Pi OS Lite it saves them to
+   `config.toml`; with a desktop, you pick them in the volume menu.
+5. offers a record-and-playback test and a voice sample
+6. links your Claude account with an API key. The key is stored in a private file, so the
+   computer can start at boot.
+7. can start the computer at boot (a systemd user service) and, on the desktop, open the
+   status display full screen
+
+Each step is safe to run again. Afterwards, manage it with
+`systemctl --user {start|stop|status} ship-computer`, and read its logs with
+`journalctl --user -u ship-computer -f`.
+
 ## Link your Claude account
 
 ```bash
 computer link            # browser sign-in (recommended)
 computer link --api-key  # or paste an API key; it's stored in your OS keychain
+computer link --api-key --file  # store the key in a private file instead (for services)
 computer status          # check the link
 computer unlink          # remove a stored key
 ```
