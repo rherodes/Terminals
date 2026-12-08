@@ -20,11 +20,12 @@ from pathlib import Path
 
 from .config import DATA_DIR, Settings, device_arg
 
-SAMPLE_RATE = 16000
+SAMPLE_RATE = 16000  # Hz; what the small Vosk models expect
 VOSK_URL = "https://alphacephei.com/vosk/models/{name}.zip"
 
 
 def ensure_vosk_model(name: str) -> Path:
+    """Path to the named Vosk model, downloading and unzipping it on first use."""
     models = DATA_DIR / "vosk"
     target = models / name
     if target.exists():
@@ -53,7 +54,12 @@ def mic_level(data: bytes) -> float:
 
 @dataclass
 class WakeEvent:
-    kind: str  # "wake" (heard the wake word) or "request" (full request text)
+    """Something the main loop should react to."""
+
+    # "wake": heard a bare wake word (play the listening chirp)
+    # "request": a full request; `text` is what followed the wake word
+    # "timeout": a bare wake word was not followed by a request in time
+    kind: str
     text: str = ""
 
 
@@ -68,8 +74,12 @@ class WakeWordParser:
         self.wake = wake_word.lower().strip()
         self.follow_up = follow_up_seconds
         self.clock = clock
+        # Deadline for the request after a bare "Computer"; None when not waiting.
         self._awaiting_until: float | None = None
+        # True once a partial result in the current utterance has produced "wake",
+        # so the same utterance does not chirp twice.
         self._chirped = False
+        # The value of _chirped for the utterance that just finished.
         self._chirped_before = False
         # Accept the wake word at the very start, optionally after a filler word
         # the recogniser sometimes hears ("uh computer", "the computer").
@@ -81,6 +91,7 @@ class WakeWordParser:
 
     @property
     def awaiting(self) -> bool:
+        """Waiting for a request after a bare wake word?"""
         return self._awaiting_until is not None and self.clock() < self._awaiting_until
 
     def timed_out(self) -> bool:
@@ -91,6 +102,8 @@ class WakeWordParser:
         return False
 
     def partial(self, text: str) -> WakeEvent | None:
+        """Handle an in-progress result. Returns "wake" as soon as the wake word is heard,
+        so the chirp plays while the person is still talking."""
         text = text.lower().strip()
         if not self._chirped and not self.awaiting and self._re.match(text):
             self._chirped = True
@@ -98,6 +111,7 @@ class WakeWordParser:
         return None
 
     def final(self, text: str) -> WakeEvent | None:
+        """Handle a finished utterance. Returns a request, a wake, or None."""
         text = text.lower().strip()
         self._chirped_before = self._chirped
         self._chirped = False
@@ -119,26 +133,31 @@ class WakeWordParser:
         return None if self._chirped_before else WakeEvent("wake")
 
     def reset(self) -> None:
+        """Forget any pending wake word."""
         self._awaiting_until = None
         self._chirped = False
 
 
 class Listener:
+    """Reads the microphone, runs Vosk on it, and turns the results into WakeEvents."""
+
     def __init__(self, settings: Settings, is_muted: Callable[[], bool]):
         from vosk import KaldiRecognizer, Model, SetLogLevel
 
-        SetLogLevel(-1)
+        SetLogLevel(-1)  # silence Vosk's own logging
         self.settings = settings
         self.is_muted = is_muted
         self.model = Model(str(ensure_vosk_model(settings.vosk_model)))
         self._make_rec = lambda: KaldiRecognizer(self.model, SAMPLE_RATE)
         self.parser = WakeWordParser(settings.wake_word, settings.follow_up_seconds)
+        # Audio blocks from the sound card's thread, consumed by events().
         self._audio: queue.Queue[bytes] = queue.Queue()
         # Optional hooks for the status display.
         self.on_level: Callable[[float], None] | None = None  # mic level, 0..1
         self.on_heard: Callable[[str], None] | None = None  # only speech addressed to the computer
 
     def _callback(self, indata, frames, time_info, status) -> None:
+        """Called by sounddevice on its own thread for each block: just queue it."""
         self._audio.put(bytes(indata))
 
     def events(self) -> Iterator[WakeEvent]:
@@ -147,15 +166,18 @@ class Listener:
 
         rec = self._make_rec()
         was_muted = False
+        # 16-bit mono, 1600 samples per block = 0.1 s of audio.
         with sd.RawInputStream(samplerate=SAMPLE_RATE, blocksize=1600, dtype="int16",
                                channels=1, device=device_arg(self.settings.input_device),
                                callback=self._callback):
             while True:
+                # Wake at least twice a second, even in silence, so timeouts fire.
                 try:
                     data = self._audio.get(timeout=0.5)
                 except queue.Empty:
                     data = None
 
+                # While the computer is speaking, throw audio away so it never hears itself.
                 if self.is_muted():
                     was_muted = True
                     if self.on_level:
@@ -175,6 +197,7 @@ class Listener:
                 if self.on_level:
                     self.on_level(mic_level(data))
 
+                # AcceptWaveform is True when Vosk decides an utterance has ended.
                 if rec.AcceptWaveform(data):
                     text = json.loads(rec.Result()).get("text", "")
                     event = self.parser.final(text)

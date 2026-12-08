@@ -95,6 +95,8 @@ def _officer_fx(audio: np.ndarray, sr: int) -> np.ndarray:
 
 @dataclass(frozen=True)
 class VoiceStyle:
+    """A Piper voice, its synthesis settings, and the effects chain applied after it."""
+
     voice: str
     speaking_rate: float  # >1 is faster
     noise_scale: float  # lower = steadier timbre
@@ -107,6 +109,7 @@ VOICE_STYLES = {
     "ship": VoiceStyle("en_US-amy-medium", 0.93, 0.5, 0.6, _ship_computer_fx),
 }
 
+# The style used when voice_style is not set in config.toml.
 PERSONA_VOICE_STYLE = {"officer": "officer", "computer": "ship"}
 
 
@@ -128,6 +131,7 @@ def _tone(freqs: list[tuple[float, float]], sr: int, level: float = 0.28) -> np.
     for f, dur in freqs:
         n = int(sr * dur)
         t = np.arange(n) / sr
+        # 6 ms fade-in and 20 ms fade-out, so the blips do not click.
         env = np.minimum(1.0, np.minimum(t / 0.006, (dur - t) / 0.02)).clip(0, 1)
         wave = np.sin(2 * np.pi * f * t) + 0.3 * np.sin(2 * np.pi * 2 * f * t)
         parts.append((wave * env * level).astype(np.float32))
@@ -149,6 +153,7 @@ CHIRPS = {
 
 # ------------------------------------------------------------ text tidying --
 
+# Markdown and links Claude might still write, and what to replace each with.
 _MD = [
     (re.compile(r"```.*?```", re.S), " "),
     (re.compile(r"`([^`]*)`"), r"\1"),
@@ -163,6 +168,7 @@ _MD = [
 
 
 def speakable(text: str) -> str:
+    """Strip markdown, code and URLs so they are not read out."""
     for pattern, repl in _MD:
         text = pattern.sub(repl, text)
     return text.strip()
@@ -184,15 +190,17 @@ class Speaker:
         self.style, self.voice_name, self.rate = resolve_style(settings)
         self._voice = None
         self._syn_config = None
+        # Items to play, in order: ("say", text) or ("chirp", name).
         self._q: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self.busy = threading.Event()
-        self._pending = 0
+        self._pending = 0  # items queued or playing; busy is set while > 0
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="speaker", daemon=True)
 
     # -- setup --
 
     def load(self) -> None:
+        """Load the Piper voice (downloading it once) and start the playback thread."""
         from piper_tts import PiperVoice, SynthesisConfig
         from piper_tts.download_voices import download_voice
 
@@ -206,7 +214,7 @@ class Speaker:
             model = voices_dir / f"{name}.onnx"
         self._voice = PiperVoice.load(model)
         self._syn_config = SynthesisConfig(
-            length_scale=1.0 / max(0.5, self.rate),
+            length_scale=1.0 / max(0.5, self.rate),  # Piper: longer = slower
             noise_scale=self.style.noise_scale,
             noise_w_scale=self.style.noise_w_scale,
         )
@@ -215,11 +223,13 @@ class Speaker:
     # -- public API --
 
     def say(self, text: str) -> None:
+        """Queue text to be spoken. Returns at once."""
         text = speakable(text)
         if text:
             self._enqueue(("say", text))
 
     def chirp(self, name: str) -> None:
+        """Queue one of the CHIRPS sounds, if chirps are enabled."""
         if self.settings.chirps and name in CHIRPS:
             self._enqueue(("chirp", name))
 
@@ -228,6 +238,7 @@ class Speaker:
         self._q.join()
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        """Text to (audio in [-1, 1], sample rate), with the style's effects applied."""
         assert self._voice is not None, "call load() first"
         chunks = list(self._voice.synthesize(text, syn_config=self._syn_config))
         if not chunks:
@@ -241,6 +252,7 @@ class Speaker:
     # -- internals --
 
     def _enqueue(self, item: tuple[str, object]) -> None:
+        # Set busy before the item is visible, so the mic is muted with no gap.
         with self._lock:
             self._pending += 1
             self.busy.set()
@@ -254,6 +266,7 @@ class Speaker:
             sd.wait()
 
     def _run(self) -> None:
+        """The playback thread: play queued items one after another, forever."""
         while True:
             item = self._q.get()
             try:
@@ -274,6 +287,7 @@ class Speaker:
 
 
 def save_wav(path: Path, audio: np.ndarray, sr: int) -> None:
+    """Write audio as a 16-bit WAV file (`computer say --out`)."""
     from scipy.io import wavfile
 
     wavfile.write(path, sr, (np.clip(audio, -1, 1) * 32767).astype(np.int16))

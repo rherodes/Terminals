@@ -9,6 +9,9 @@ from pathlib import Path
 from platformdirs import user_config_dir, user_data_dir
 
 APP_NAME = "ship-computer"
+# Per-user folders chosen by platformdirs, e.g. on Linux:
+#   CONFIG_DIR = ~/.config/ship-computer        (config.toml, api-key)
+#   DATA_DIR   = ~/.local/share/ship-computer   (speech model, voices, memory.db)
 CONFIG_DIR = Path(user_config_dir(APP_NAME))
 DATA_DIR = Path(user_data_dir(APP_NAME))
 CONFIG_FILE = CONFIG_DIR / "config.toml"
@@ -16,6 +19,8 @@ CONFIG_FILE = CONFIG_DIR / "config.toml"
 
 @dataclass
 class Settings:
+    """Every setting, with its default. Any field can be set in config.toml."""
+
     # Wake word. Requests must begin with this word.
     wake_word: str = "computer"
     # Seconds to wait for a request after a bare "Computer".
@@ -63,6 +68,7 @@ class Settings:
 
 
 def load_settings(path: Path = CONFIG_FILE) -> Settings:
+    """Defaults, overridden by config.toml if it exists. Unknown keys are reported and ignored."""
     settings = Settings()
     if path.exists():
         with path.open("rb") as f:
@@ -77,11 +83,13 @@ def load_settings(path: Path = CONFIG_FILE) -> Settings:
 
 
 def memory_path(settings: Settings) -> Path:
+    """Where the memory bank lives: the configured path, else DATA_DIR/memory.db."""
     return Path(settings.memory_path).expanduser() if settings.memory_path else DATA_DIR / "memory.db"
 
 
 def device_arg(value: str) -> int | str | None:
     """Turn a configured device into what sounddevice expects."""
     if not value:
-        return None
+        return None  # None = the system default device
+    # "2" means device index 2; anything else is matched against device names.
     return int(value) if value.isdigit() else value

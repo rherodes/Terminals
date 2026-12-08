@@ -1,4 +1,10 @@
-"""Talking to Claude."""
+"""Talking to Claude.
+
+`Brain` keeps the conversation, adds the time and recalled memories to each
+request, streams Claude's reply out as it is written, runs memory tool calls,
+and stores each exchange in the memory bank. `SentenceChunker` cuts the
+streamed text into sentences so the voice can start speaking early.
+"""
 
 from __future__ import annotations
 
@@ -14,12 +20,15 @@ from .config import Settings
 from .memory import MEMORY_PROMPT, MEMORY_TOOLS, MemoryBank, run_memory_tool
 from .persona import get_persona
 
+# Spoken requests that clear the conversation instead of going to Claude.
 RESET_PHRASES = re.compile(
     r"^(reset|new conversation|clear (the )?(conversation|memory|context)|start over|end (the )?session)\b"
 )
 
 
 class Brain:
+    """One conversation with Claude, plus the memory bank behind it."""
+
     def __init__(self, client: anthropic.Anthropic, settings: Settings, memory: MemoryBank | None = None):
         self.client = client
         self.s = settings
@@ -27,10 +36,10 @@ class Brain:
         self.system_prompt = get_persona(settings.persona).prompt_for(settings.user_name)
         if memory is not None:
             self.system_prompt += "\n\n" + MEMORY_PROMPT
-        self.messages: list[dict] = []
-        self.exchanges = 0
-        self.last_used = 0.0
-        self.container: str | None = None
+        self.messages: list[dict] = []  # the conversation so far (working memory)
+        self.exchanges = 0  # requests answered in this conversation
+        self.last_used = 0.0  # time.monotonic() of the last request
+        self.container: str | None = None  # server-tool container id, reused on resume
         self._sleep_thread: threading.Thread | None = None
         # Hook for the status display: on_event(kind, **details).
         self.on_event: Callable[..., None] = lambda kind, **details: None
@@ -90,6 +99,7 @@ class Brain:
             self.reset()
 
     def _context_line(self) -> str:
+        """The local time (and location, if set), so Claude can answer "what time is it"."""
         now = datetime.now().astimezone()
         ctx = f"[Local time: {now:%A, %d %B %Y, %H:%M %Z}"
         if self.s.location:
@@ -103,6 +113,7 @@ class Brain:
         """
         self._maybe_expire()
         self.last_used = time.monotonic()
+        # Build the user turn: context line, recalled memories, then the request.
         content = self._context_line() + "\n"
         if self.memory is not None:
             recollection = self.memory.recall(request)
@@ -111,7 +122,7 @@ class Brain:
                 content += f"<memory>\n{recollection.render(self.memory.clock())}\n</memory>\n"
         self.messages.append({"role": "user", "content": content + request})
 
-        spoken: list[str] = []
+        spoken: list[str] = []  # everything said aloud, for the episode record
 
         def emit(text: str) -> None:
             spoken.append(text)
@@ -121,6 +132,7 @@ class Brain:
         for _ in range(8):  # tool calls and paused server-tool turns, capped
             message = self._stream_once(emit)
             self.messages.append({"role": "assistant", "content": message.content})
+            # Web search runs in a server container; pass its id back when resuming.
             container = getattr(message, "container", None)
             if container is not None:
                 self.container = container.id
@@ -128,6 +140,7 @@ class Brain:
                 status = "refusal"
                 break
             if message.stop_reason == "pause_turn":
+                # A long server-tool turn paused; sending the conversation back resumes it.
                 continue
             searches = sum(1 for b in message.content if b.type == "server_tool_use")
             if searches:
@@ -142,12 +155,14 @@ class Brain:
 
         self.exchanges += 1
         self.last_used = time.monotonic()
+        # Only completed answers become episodes; consolidation learns from them later.
         if self.memory is not None and status == "ok":
             self.memory.encode_episode(request, " ".join("".join(spoken).split()))
             self.on_event("encoded")
         return status
 
     def _run_tool(self, block) -> dict:
+        """Run one client tool call and return its tool_result block."""
         if self.memory is None:
             text, is_error = f"Unknown tool {block.name}", True
         else:
@@ -159,9 +174,12 @@ class Brain:
         return result
 
     def _stream_once(self, on_text: Callable[[str], None]):
+        """Make one streaming API call, passing text to `on_text` as it arrives.
+        Returns the complete message."""
         kwargs = dict(
             model=self.s.model,
             max_tokens=self.s.max_tokens,
+            # The system prompt never changes, so cache it to cut cost and latency.
             system=[{"type": "text", "text": self.system_prompt, "cache_control": {"type": "ephemeral"}}],
             messages=self.messages,
             output_config={"effort": self.s.effort},
@@ -189,6 +207,7 @@ class Brain:
                     raise
 
 
+# Shortest text ending in sentence punctuation, plus the whitespace after it (if any yet).
 _SENTENCE_END = re.compile(r"(.+?[.!?;:])(\s+|$)", re.S)
 
 
@@ -200,6 +219,7 @@ class SentenceChunker:
         self.buf = ""
 
     def feed(self, text: str) -> Iterator[str]:
+        """Add streamed text; yield each sentence that is now complete."""
         self.buf += text
         while True:
             m = _SENTENCE_END.match(self.buf)
@@ -213,6 +233,7 @@ class SentenceChunker:
                 yield sentence
 
     def flush(self) -> Iterator[str]:
+        """Yield whatever is left once the reply has finished."""
         rest, self.buf = self.buf.strip(), ""
         if rest:
             yield rest

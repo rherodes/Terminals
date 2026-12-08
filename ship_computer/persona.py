@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+# Shared by both personas: everything Claude writes is spoken, so no formatting.
 _SPOKEN_OUTPUT = """\
 Output: plain spoken sentences only. No markdown, lists, headings, tables, \
 code, URLs or parentheses. Do not read out sources unless asked.
@@ -75,11 +76,16 @@ You can search the web when a question needs current information.
 
 @dataclass(frozen=True)
 class Persona:
+    """A personality: Claude's system prompt, and fixed lines spoken without Claude."""
+
     name: str
     system_prompt: str
+    # Keys: startup, done (Claude acted but said nothing), reset, and one line per
+    # failure status: refusal, incomplete, auth, rate, offline, error.
     lines: dict[str, str] = field(default_factory=dict)
 
     def prompt_for(self, user_name: str = "") -> str:
+        """The system prompt, with the crew member's name added if one is set."""
         if not user_name:
             return self.system_prompt
         return (
@@ -123,6 +129,7 @@ PERSONAS = {
 
 
 def get_persona(name: str) -> Persona:
+    """Look up a persona by name; exit with a clear message if it does not exist."""
     try:
         return PERSONAS[name]
     except KeyError:

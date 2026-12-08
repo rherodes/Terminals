@@ -18,16 +18,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
-LOG_LIMIT = 40
-TEXT_LIMIT = 4000
+LOG_LIMIT = 40  # event-log entries kept
+TEXT_LIMIT = 4000  # characters kept of a growing field such as the response
 
 
 class StatusBoard:
     """Thread-safe app state, with change notification for the display."""
 
     def __init__(self, **initial):
+        # One condition guards the state and wakes /events streams on change.
         self._cond = threading.Condition()
-        self._version = 0
+        self._version = 0  # bumped on every change
         now = time.time()
         self._state: dict = {
             "state": "starting",  # starting | standby | listening | processing | speaking | alert | offline
@@ -59,6 +60,7 @@ class StatusBoard:
     # -- writing --
 
     def update(self, **fields) -> None:
+        """Set fields; notify the display only if something actually changed."""
         with self._cond:
             if "state" in fields and fields["state"] != self._state.get("state"):
                 fields.setdefault("state_since", time.time())
@@ -68,6 +70,7 @@ class StatusBoard:
                 self._bump()
 
     def append(self, field: str, text: str) -> None:
+        """Add text to a field (the streamed response), keeping the last TEXT_LIMIT characters."""
         with self._cond:
             self._state[field] = (self._state.get(field, "") + text)[-TEXT_LIMIT:]
             self._bump()
@@ -75,6 +78,7 @@ class StatusBoard:
     def log(self, message: str, kind: str = "info") -> None:
         """kind: info | memory | claude | alert"""
         with self._cond:
+            # The code is decorative, like the numbers on a starship console.
             entry = {"t": time.time(), "kind": kind, "msg": message,
                      "code": f"{random.randint(10, 99)}-{random.randint(1000, 9999)}"}
             self._state["log"] = ([entry] + self._state["log"])[:LOG_LIMIT]
@@ -87,10 +91,12 @@ class StatusBoard:
     # -- reading --
 
     def get(self, field: str):
+        """One field's current value."""
         with self._cond:
             return self._state.get(field)
 
     def snapshot(self) -> tuple[int, dict]:
+        """(version, a copy of the whole state)."""
         with self._cond:
             return self._version, copy.deepcopy(self._state)
 
@@ -103,10 +109,13 @@ class StatusBoard:
 
 
 def _page() -> bytes:
+    """display.html, read from the installed package."""
     return resources.files("ship_computer").joinpath("display.html").read_bytes()
 
 
 class _Handler(BaseHTTPRequestHandler):
+    """Serves the page (/), a JSON snapshot (/state) and the live stream (/events)."""
+
     board: StatusBoard  # set on the subclass made by DisplayServer
 
     def log_message(self, *args) -> None:  # keep the console quiet
@@ -134,6 +143,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def _stream(self) -> None:
+        """Server-Sent Events: send the state now, then again after every change."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -145,6 +155,7 @@ class _Handler(BaseHTTPRequestHandler):
             while True:
                 got = self.board.wait(version, timeout=15)
                 if got is None:
+                    # A comment line keeps proxies and browsers from closing an idle stream.
                     self.wfile.write(b": keep-alive\n\n")
                     self.wfile.flush()
                     continue
@@ -152,19 +163,24 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(state)
                 time.sleep(0.05)  # at most ~20 updates a second
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+            pass  # the browser closed the page
 
     def _send(self, state: dict) -> None:
+        """Send one SSE message. server_time lets the page correct for clock skew."""
         state["server_time"] = time.time()
         self.wfile.write(b"data: " + json.dumps(state).encode() + b"\n\n")
         self.wfile.flush()
 
 
 class DisplayServer:
+    """The status display's web server, running on a background thread."""
+
     def __init__(self, board: StatusBoard, host: str = "127.0.0.1", port: int = 8047):
+        # A handler subclass bound to this board (http.server creates one handler per request).
         handler = type("Handler", (_Handler,), {"board": board})
         self.httpd = ThreadingHTTPServer((host, port), handler)
-        self.httpd.daemon_threads = True
+        self.httpd.daemon_threads = True  # open streams do not block shutdown
+        # Print 127.0.0.1 rather than "localhost", which may resolve to IPv6 and fail.
         shown = "127.0.0.1" if host in ("127.0.0.1", "localhost", "0.0.0.0", "") else host
         self.url = f"http://{shown}:{self.httpd.server_port}/"
         self._thread = threading.Thread(target=self.httpd.serve_forever, name="display", daemon=True)
@@ -180,6 +196,7 @@ class DisplayServer:
 
 # ------------------------------------------------------------------ demo --
 
+# Scripted (request, reply) pairs for `computer display`.
 _DEMO = [
     ("what is the population of mars",
      "Mars has no permanent population. Seven robotic missions are currently active there, "
@@ -203,6 +220,7 @@ def run_demo(board: StatusBoard, stop: threading.Event) -> None:
     i = 0
 
     def idle(seconds: float, level: float = 0.15) -> bool:
+        """Wait, wiggling the mic meter around `level`. False if asked to stop."""
         end = time.time() + seconds
         while time.time() < end:
             board.update(level=max(0.0, min(1.0, rng.gauss(level, 0.06))))

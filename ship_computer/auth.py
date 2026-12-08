@@ -32,6 +32,7 @@ KEY_FILE = CONFIG_DIR / "api-key"
 
 
 def _keyring_key() -> str | None:
+    """The API key from the OS keychain, or None if there is none or no keychain."""
     try:
         return keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
     except Exception:  # no backend, locked keychain, no D-Bus session...
@@ -39,6 +40,7 @@ def _keyring_key() -> str | None:
 
 
 def _file_key() -> str | None:
+    """The API key from the private key file, or None."""
     try:
         return KEY_FILE.read_text().strip() or None
     except OSError:
@@ -46,15 +48,18 @@ def _file_key() -> str | None:
 
 
 def stored_api_key() -> str | None:
+    """A saved API key: the keychain first, then the key file."""
     return _keyring_key() or _file_key()
 
 
 def _save_key_file(key: str) -> None:
+    """Write the key to KEY_FILE, readable and writable only by this user (0600)."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # Create with 0600 from the start, so the key is never briefly world-readable.
     fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(key + "\n")
-    os.chmod(KEY_FILE, 0o600)
+    os.chmod(KEY_FILE, 0o600)  # also tighten a file that already existed
 
 
 def make_client() -> anthropic.Anthropic:
@@ -71,6 +76,7 @@ def make_client() -> anthropic.Anthropic:
 
 
 def link_with_browser() -> int:
+    """`computer link`: sign in through the browser with the Anthropic CLI."""
     ant = shutil.which("ant")
     if not ant:
         print(
@@ -86,6 +92,11 @@ def link_with_browser() -> int:
 
 
 def link_with_api_key(use_file: bool = False) -> int:
+    """`computer link --api-key [--file]`: save a pasted API key.
+
+    The key goes to the OS keychain, or to a private file with --file or when
+    no keychain is available. Returns 0 if the saved key works.
+    """
     print("Create a key at https://platform.claude.com/settings/keys")
     key = getpass.getpass("Paste your Anthropic API key (input hidden): ").strip()
     if not key:
@@ -104,6 +115,7 @@ def link_with_api_key(use_file: bool = False) -> int:
 
 
 def unlink() -> int:
+    """`computer unlink`: remove any saved API key from the keychain and the key file."""
     removed = False
     try:
         keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
@@ -137,6 +149,7 @@ def check_link() -> int:
     except Exception as e:  # e.g. no credentials found at all
         print(f"Not linked: {e}\nRun  computer link")
         return 1
+    # Report where the working credential came from, in make_client()'s order.
     source = (
         "ANTHROPIC_API_KEY environment variable"
         if os.environ.get("ANTHROPIC_API_KEY")

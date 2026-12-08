@@ -1,4 +1,9 @@
-"""Command line: `computer run | link | unlink | status | say | memory | display | devices`."""
+"""Command line: `computer run | link | unlink | status | say | memory | display | devices`.
+
+`run` (the default) is the main loop: it connects the listener, Claude, the
+voice, the memory bank and the status display. Heavy imports happen inside each
+command, so quick commands such as `status` start fast.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ def start_display(settings, board):
 
 
 def run(args: argparse.Namespace) -> int:
+    """`computer run`: listen for "Computer, ..." and answer until Ctrl+C."""
     import time
 
     from .brain import RESET_PHRASES, Brain, SentenceChunker
@@ -41,6 +47,7 @@ def run(args: argparse.Namespace) -> int:
     from .persona import get_persona
     from .voice import Speaker
 
+    # -- settings, with command-line overrides --
     settings = load_settings()
     if args.no_web:
         settings.web_search = False
@@ -52,6 +59,7 @@ def run(args: argparse.Namespace) -> int:
         settings.display_open_browser = False
     lines = get_persona(settings.persona).lines
 
+    # -- status display first, so start-up problems show on it --
     board = StatusBoard(
         wake_word=settings.wake_word, persona=settings.persona, model=settings.model,
         effort=settings.effort, web_search=settings.web_search,
@@ -64,6 +72,7 @@ def run(args: argparse.Namespace) -> int:
         return 1
     board.update(link="online")
 
+    # -- the parts: voice, memory, Claude, microphone --
     speaker = Speaker(settings)
     speaker.load()
     board.update(voice=speaker.voice_name)
@@ -74,8 +83,10 @@ def run(args: argparse.Namespace) -> int:
         memory = MemoryBank(memory_path(settings))
         board.update(memory=memory.stats())
     brain = Brain(auth.make_client(), settings, memory)
+    # The microphone is ignored whenever the speaker has anything to say.
     listener = Listener(settings, is_muted=speaker.busy.is_set)
 
+    # -- report what the brain does on the status display --
     def on_brain_event(kind: str, **d) -> None:
         if kind == "recall" and (d["memories"] or d["episodes"]):
             board.log(f"Recalled {d['memories']} memories and {d['episodes']} past exchanges.", "memory")
@@ -113,6 +124,7 @@ def run(args: argparse.Namespace) -> int:
     speaker.wait()
     board.update(state="standby")
 
+    # -- the main loop: one iteration per wake event --
     try:
         for event in listener.events():
             if event.kind == "wake":
@@ -136,13 +148,14 @@ def run(args: argparse.Namespace) -> int:
                 board.update(state="standby")
                 continue
 
+            # Ask Claude. Each sentence is spoken as soon as it is complete.
             speaker.chirp("working")
             chunker = SentenceChunker()
             printed = []
             started = time.monotonic()
 
             def on_text(text: str) -> None:
-                if not printed and text.strip():
+                if not printed and text.strip():  # first words: record time to first text
                     board.update(latency_ms=int((time.monotonic() - started) * 1000))
                 printed.append(text)
                 print(text, end="", flush=True)
@@ -151,6 +164,7 @@ def run(args: argparse.Namespace) -> int:
                     board.update(state="speaking")
                     speaker.say(sentence)
 
+            # API errors become statuses with a matching spoken line in the persona.
             try:
                 status = brain.ask(request, on_text)
             except anthropic.AuthenticationError:
@@ -163,7 +177,7 @@ def run(args: argparse.Namespace) -> int:
             except anthropic.APIConnectionError:
                 status = "offline"
 
-            for sentence in chunker.flush():
+            for sentence in chunker.flush():  # the last words, if they lacked punctuation
                 board.update(state="speaking")
                 speaker.say(sentence)
             print()
@@ -178,7 +192,7 @@ def run(args: argparse.Namespace) -> int:
             else:
                 board.update(link="online", last_error="", exchanges=brain.exchanges, last_exchange=time.time())
                 board.log("Exchange complete.", "claude")
-                if not "".join(printed).strip():
+                if not "".join(printed).strip():  # e.g. only a tool was used
                     board.update(state="speaking", response=lines["done"])
                     speaker.say(lines["done"])
             # Wait until the answer has been spoken before listening again.
@@ -186,6 +200,7 @@ def run(args: argparse.Namespace) -> int:
             board.update(state="standby")
     except KeyboardInterrupt:
         print()
+    # -- shutdown: a last sleep cycle, then close everything --
     if memory is not None:
         try:
             print("Consolidating memories... (Ctrl+C to skip)")
@@ -202,6 +217,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def display_demo(args: argparse.Namespace) -> int:
+    """`computer display`: show the status display with simulated activity."""
     import threading
 
     from .display import DisplayServer, StatusBoard, run_demo
@@ -234,6 +250,7 @@ def display_demo(args: argparse.Namespace) -> int:
 
 
 def say(args: argparse.Namespace) -> int:
+    """`computer say`: speak a test sentence, or write it to a WAV file with --out."""
     from .voice import Speaker, save_wav
 
     settings = load_settings()
@@ -255,6 +272,7 @@ def say(args: argparse.Namespace) -> int:
 
 
 def memory_cmd(args: argparse.Namespace) -> int:
+    """`computer memory <action>`: inspect or manage the memory bank."""
     import time
 
     from .memory import MemoryBank
@@ -297,6 +315,7 @@ def memory_cmd(args: argparse.Namespace) -> int:
 
 
 def devices(_: argparse.Namespace) -> int:
+    """`computer devices`: list audio devices, for input_device / output_device."""
     import sounddevice as sd
 
     print(sd.query_devices())
@@ -305,6 +324,7 @@ def devices(_: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    """Entry point for the `computer` command: parse arguments and run a subcommand."""
     p = argparse.ArgumentParser(prog="computer", description="Claude-powered, always-listening voice assistant.")
     sub = p.add_subparsers(dest="cmd")
 
@@ -346,6 +366,6 @@ def main() -> None:
     sub.add_parser("devices", help="List audio devices").set_defaults(func=devices)
 
     args = p.parse_args()
-    if not args.cmd:
+    if not args.cmd:  # plain `computer` (or `computer --no-web`) means `computer run`
         args = p.parse_args(["run", *sys.argv[1:]])
     sys.exit(args.func(args))

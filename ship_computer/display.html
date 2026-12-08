@@ -4,7 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ship Computer — Status</title>
+<!--
+  Status display for the Ship Computer. Served by display.py, which pushes the
+  app's state to this page with Server-Sent Events (/events). Everything here is
+  self-contained: no network requests other than to this computer.
+-->
 <style>
+  /* Palette and frame sizes. Sizes scale with the window, down to 800x480. */
   :root {
     --bg: #000;
     --orange: #ff9c33;
@@ -235,6 +241,7 @@
   }
 </style>
 </head>
+<!-- data-state on <body> drives the state colours (see "state colors" above). -->
 <body data-state="starting">
 <div class="frame">
   <div class="bar-row top">
@@ -245,6 +252,7 @@
     <div class="cap"></div>
   </div>
 
+  <!-- Left sidebar: decorative blocks; the first and last show live values. -->
   <nav class="side" aria-hidden="true">
     <div class="blk state" id="side-state">Starting</div>
     <div class="blk c1">02-Audio</div>
@@ -265,6 +273,7 @@
       </div>
     </section>
 
+    <!-- Words heard (while listening), then the request and the streamed response. -->
     <section class="talk">
       <div class="pill">Request</div>
       <div class="txt req" id="request">—</div>
@@ -272,6 +281,7 @@
       <div class="txt" id="response">—</div>
     </section>
 
+    <!-- Read-outs, filled in by render() from the state. -->
     <section class="panels">
       <div class="panel" style="--c: var(--violet)">
         <h2><span class="lbl">Session</span><span class="rule"></span></h2>
@@ -328,6 +338,7 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+  // State name -> [big word, line under it]. {wake} and {error} are filled in.
   const STATES = {
     starting:   ["Starting",   "Initializing systems"],
     standby:    ["Standby",    "Awaiting “{wake}”"],
@@ -337,6 +348,7 @@
     alert:      ["Alert",      "{error}"],
     offline:    ["No signal",  "Connection to the computer lost"],
   };
+  // S: latest state from the server. offset: server clock minus ours, in seconds.
   let S = null, offset = 0, connected = false;
 
   // Audio meter segments.
@@ -344,6 +356,7 @@
   for (let i = 0; i < 24; i++) meter.appendChild(document.createElement("i"));
   const segs = [...meter.children];
 
+  // Small formatting helpers.
   const pad = (n, w = 2) => String(Math.floor(n)).padStart(w, "0");
   const dur = (s) => {
     s = Math.max(0, s);
@@ -361,6 +374,7 @@
     return (1000 * (d.getUTCFullYear() - 1946) + 1000 * frac).toFixed(1);
   }
 
+  // Redraw everything from S. Called on every state message from the server.
   function render() {
     if (!S) return;
     const state = connected ? S.state : "offline";
@@ -373,7 +387,7 @@
     // Request / response.
     const req = $("request");
     if (S.heard && state === "listening") {
-      req.innerHTML = "";
+      req.innerHTML = "";  // textContent below, never innerHTML with speech text
       const h = document.createElement("span");
       h.className = "heard";
       h.textContent = S.heard;
@@ -428,6 +442,7 @@
       li.children[2].textContent = e.msg;
       return li;
     });
+    // Rebuild the list only when a new entry arrived, so it does not flicker.
     if (ol.firstChild?.dataset.key !== String(S.log?.[0]?.t)) {
       ol.replaceChildren(...html);
       if (ol.firstChild) ol.firstChild.dataset.key = String(S.log[0].t);
@@ -435,6 +450,7 @@
     renderLevel();
   }
 
+  // Light meter segments in proportion to the mic level; the top ones turn hot.
   function renderLevel() {
     const level = connected && S ? S.level || 0 : 0;
     const lit = Math.round(level * segs.length);
@@ -444,6 +460,7 @@
     set("level-num", pad(level * 99));
   }
 
+  // Once a second: clock, stardate, uptime and the conversation countdown.
   function tick() {
     const now = new Date();
     set("clock", clockStr(now));
@@ -469,6 +486,7 @@
   }
   churn(); setInterval(churn, 900);
 
+  // Live updates. EventSource reconnects by itself after an error.
   function connect() {
     const es = new EventSource("events");
     es.onmessage = (ev) => {
