@@ -1,4 +1,4 @@
-"""Command line: `computer run | link | unlink | status | say | memory | display | devices`.
+"""Command line: `computer run | link | unlink | status | say | memory | display | ifttt | devices`.
 
 `run` (the default) is the main loop: it connects the listener, Claude, the
 voice, the memory bank and the status display. Heavy imports happen inside each
@@ -82,7 +82,12 @@ def run(args: argparse.Namespace) -> int:
 
         memory = MemoryBank(memory_path(settings))
         board.update(memory=memory.stats())
-    brain = Brain(auth.make_client(), settings, memory)
+    from .devices import load_hub
+
+    device_hub = load_hub(settings.device)  # None unless [[device]] tables are configured
+    if device_hub is not None:
+        board.log(f"{len(device_hub.devices)} IFTTT devices available.", "info")
+    brain = Brain(auth.make_client(), settings, memory, device_hub)
     # The microphone is ignored whenever the speaker has anything to say.
     listener = Listener(settings, is_muted=speaker.busy.is_set)
 
@@ -94,6 +99,8 @@ def run(args: argparse.Namespace) -> int:
             board.log(f"{d['name'].capitalize()}: {d['result']}", "alert" if d["error"] else "memory")
             if memory is not None:
                 board.update(memory=memory.stats())
+        elif kind == "device":
+            board.log(d["result"].split(". ")[0] + ".", "alert" if d["error"] else "claude")
         elif kind == "search":
             board.log("Searching the web.", "claude")
         elif kind == "encoded" and memory is not None:
@@ -314,6 +321,38 @@ def memory_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def ifttt_cmd(args: argparse.Namespace) -> int:
+    """`computer ifttt <action>`: set up and test smart-home devices."""
+    from . import devices as dev
+
+    if args.action == "link":
+        return dev.link_key(args.file)
+    if args.action == "unlink":
+        return dev.unlink_key()
+    hub = dev.load_hub(load_settings().device)
+    if args.action == "list":
+        print(f"IFTTT key: {'set' if dev.stored_key() else 'not set (run: computer ifttt link)'}")
+        if hub is None:
+            print(f"No devices configured. Add [[device]] tables to {CONFIG_FILE}")
+            return 0
+        for d in hub.devices:
+            print(f"  {d.name}" + ("  (asks for confirmation)" if d.confirm else ""))
+            for a in d.actions.values():
+                print(f"      {a.name:12} -> event {a.event}" + (f"  (value: {a.value})" if a.value else ""))
+        return 0
+    # test DEVICE ACTION [VALUE]: fire it directly, without Claude or confirmation
+    if hub is None:
+        print(f"No devices configured. Add [[device]] tables to {CONFIG_FILE}")
+        return 1
+    if len(args.terms) < 2:
+        print('Usage: computer ifttt test "<device>" <action> [value]')
+        return 2
+    name = " ".join(args.terms[0].lower().split())
+    text, is_error = hub.trigger(name, args.terms[1].lower(), " ".join(args.terms[2:]))
+    print(text)
+    return 1 if is_error else 0
+
+
 def devices(_: argparse.Namespace) -> int:
     """`computer devices`: list audio devices, for input_device / output_device."""
     import sounddevice as sd
@@ -362,6 +401,13 @@ def main() -> None:
     dd.add_argument("--port", type=int, help="Port to serve on")
     dd.add_argument("--no-browser", action="store_true", help="Do not open a browser")
     dd.set_defaults(func=display_demo)
+
+    it = sub.add_parser("ifttt", help="Set up and test smart-home devices (IFTTT Webhooks)")
+    it.add_argument("action", nargs="?", default="list", choices=["link", "unlink", "list", "test"])
+    it.add_argument("terms", nargs="*", help='for test: "<device>" <action> [value]')
+    it.add_argument("--file", action="store_true",
+                    help="With link: store the key in a private file (for background services)")
+    it.set_defaults(func=ifttt_cmd)
 
     sub.add_parser("devices", help="List audio devices").set_defaults(func=devices)
 

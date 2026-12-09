@@ -16,6 +16,7 @@ Computer: (chirp) No precipitation is forecast today. I assume you do not expect
 | Wake word | Only utterances that **begin with "Computer"** are acted on | On your machine |
 | Answer | Claude (`claude-opus-5-5`), streamed, with optional web search | Claude API |
 | Voice | [Piper](https://github.com/rhasspy/piper) neural TTS + an effects chain | On your machine, offline |
+| Devices (optional) | Smart-home commands through [IFTTT](https://ifttt.com) Webhooks | IFTTT |
 
 Audio never leaves your computer. Speech that doesn't start with the wake word is thrown
 away. Only the text of a "Computer, …" request is sent to Claude. The microphone is ignored
@@ -103,6 +104,7 @@ computer say "All systems are functioning within normal parameters."   # test th
 computer say --out sample.wav "Test"   # write the voice to a file
 computer say --style ship "Test"       # hear the other voice style
 computer display  # preview the status display with simulated activity
+computer ifttt    # list smart-home devices (see below)
 computer devices  # list microphones/speakers
 ```
 
@@ -225,6 +227,71 @@ computer memory wipe             # erase everything (asks to confirm)
 Turn it off with `memory = false` in `config.toml`, or move it with `memory_path = "..."`.
 Memories stay on your machine. The relevant ones are sent to Claude with each request, and
 new episodes are sent during consolidation.
+
+## Smart-home devices (IFTTT)
+
+The computer can operate lights, plugs, thermostats and other devices through
+[IFTTT](https://ifttt.com), which works with most smart-home brands. It can only fire the
+commands you list. Anything else gets the usual "I am unable to control that."
+
+1. **Make an applet for each command.** On IFTTT, create an applet: *If* **Webhooks** →
+   "Receive a web request" with an event name such as `lights_on`, *then* your device's
+   action, such as "Turn on the living room lights". Make one for each command you want.
+   For a command that takes a number, such as a thermostat setting, use the Webhooks
+   ingredient `Value1` in the action.
+2. **Link your Webhooks key.** Find it at
+   [ifttt.com/maker_webhooks/settings](https://ifttt.com/maker_webhooks/settings), in the
+   URL after `/use/`. Then run:
+
+   ```bash
+   computer ifttt link          # saves it in the system keychain
+   computer ifttt link --file   # or in a private file (Raspberry Pi, background service)
+   ```
+
+   An `IFTTT_KEY` environment variable also works.
+3. **List the devices** in `config.toml`:
+
+   ```toml
+   [[device]]
+   name = "living room lights"
+   actions = { on = "lights_on", off = "lights_off" }
+
+   [[device]]
+   name = "thermostat"
+   actions = { set = { event = "thermostat_set", value = "temperature in degrees Fahrenheit" } }
+
+   [[device]]
+   name = "garage door"
+   actions = { open = "garage_open", close = "garage_close" }
+   confirm = true               # asks "Please confirm" before acting
+   ```
+
+4. **Try it.**
+
+   ```bash
+   computer ifttt                                 # the key status and every device and action
+   computer ifttt test "living room lights" on    # fire one directly, without Claude
+   ```
+
+   Then say "Computer, turn on the living room lights" or "Computer, set the thermostat to
+   68."
+
+How it behaves:
+
+- Claude gets a `control_device` tool that only accepts the devices and actions in your
+  config. Your config is also listed in the system prompt.
+- For devices marked `confirm = true` (doors, locks, anything you'd rather not trigger by
+  mistake), the computer asks you to confirm first and acts only on your next request. The
+  check is enforced in the app as well as in the prompt. Even so, it rests on what Claude
+  heard, so keep critical security devices behind their own app's safeguards.
+- IFTTT only confirms that it *received* the event, not what the device did. So the
+  computer says it has sent the command, never that the lights are on.
+- Each command is one HTTPS request to `maker.ifttt.com` that carries your key, the event
+  name and the optional value. Speech and memories are never sent to IFTTT.
+- The event log on the status display shows each command sent.
+
+`computer ifttt unlink` removes the key. Delete the `[[device]]` tables to turn device
+control off.
 
 ## About the voice
 

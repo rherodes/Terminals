@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from platformdirs import user_config_dir, user_data_dir
@@ -65,6 +65,10 @@ class Settings:
     voice_effects: bool = True
     output_device: str = ""
     chirps: bool = True
+
+    # Smart-home devices controlled through IFTTT Webhooks: one [[device]] table
+    # each in config.toml (see devices.py). Empty = no device control.
+    device: list = field(default_factory=list)
 
 
 def load_settings(path: Path = CONFIG_FILE) -> Settings:

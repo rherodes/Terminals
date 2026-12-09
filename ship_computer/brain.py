@@ -17,6 +17,7 @@ from datetime import datetime
 import anthropic
 
 from .config import Settings
+from .devices import DeviceHub
 from .memory import MEMORY_PROMPT, MEMORY_TOOLS, MemoryBank, run_memory_tool
 from .persona import get_persona
 
@@ -29,13 +30,17 @@ RESET_PHRASES = re.compile(
 class Brain:
     """One conversation with Claude, plus the memory bank behind it."""
 
-    def __init__(self, client: anthropic.Anthropic, settings: Settings, memory: MemoryBank | None = None):
+    def __init__(self, client: anthropic.Anthropic, settings: Settings, memory: MemoryBank | None = None,
+                 devices: DeviceHub | None = None):
         self.client = client
         self.s = settings
         self.memory = memory
+        self.devices = devices if devices else None  # None when no devices are configured
         self.system_prompt = get_persona(settings.persona).prompt_for(settings.user_name)
         if memory is not None:
             self.system_prompt += "\n\n" + MEMORY_PROMPT
+        if self.devices is not None:
+            self.system_prompt += "\n\n" + self.devices.prompt()
         self.messages: list[dict] = []  # the conversation so far (working memory)
         self.exchanges = 0  # requests answered in this conversation
         self.last_used = 0.0  # time.monotonic() of the last request
@@ -46,6 +51,8 @@ class Brain:
         self.sleeping = False
         # Fixed order, so the prompt cache stays valid.
         self.tools: list[dict] = list(MEMORY_TOOLS) if memory is not None else []
+        if self.devices is not None:
+            self.tools.append(self.devices.tool())
         if settings.web_search:
             self.tools.append({"type": "web_search_20260318", "name": "web_search", "max_uses": 3})
 
@@ -163,7 +170,10 @@ class Brain:
 
     def _run_tool(self, block) -> dict:
         """Run one client tool call and return its tool_result block."""
-        if self.memory is None:
+        if block.name == "control_device" and self.devices is not None:
+            text, is_error = self.devices.run_tool(block.input)
+            self.on_event("device", input=block.input, result=text, error=is_error)
+        elif self.memory is None:
             text, is_error = f"Unknown tool {block.name}", True
         else:
             text, is_error = run_memory_tool(self.memory, block.name, block.input)
