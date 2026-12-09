@@ -219,7 +219,7 @@ from ship_computer.voice import VOICE_STYLES, _officer_fx, resolve_style
 
 def test_voice_style_follows_persona_and_overrides():
     style, voice, rate = resolve_style(Settings())
-    assert style is VOICE_STYLES["officer"] and voice == "en_US-ryan-high" and rate == 1.0
+    assert style is VOICE_STYLES["officer"] and voice == "en_US-ryan-high" and rate == style.speaking_rate
     style, voice, _ = resolve_style(Settings(persona="computer"))
     assert style is VOICE_STYLES["ship"] and voice == "en_US-amy-medium"
     style, voice, rate = resolve_style(Settings(voice_style="ship", voice="en_GB-alan-medium", speaking_rate=0.9))
@@ -302,3 +302,63 @@ def test_chirps_do_not_mute_the_microphone(monkeypatch):
     speaker.wait()
     assert busy_while_playing == [False, True]
     assert not speaker.busy.is_set()
+
+
+# --- Officer voice: pitch, breath gate, pauses -----------------------------------
+
+def test_shift_pitch_raises_frequency_and_shortens():
+    from ship_computer.voice import shift_pitch
+
+    sr = 22050
+    t = np.arange(sr) / sr
+    tone = np.sin(2 * np.pi * 200 * t).astype(np.float32)
+    factor = 2 ** (1 / 12)  # one semitone
+    out = shift_pitch(tone, factor)
+    assert abs(len(out) - sr / factor) < 30  # shorter by the factor...
+    spectrum = np.abs(np.fft.rfft(out))
+    peak_hz = np.argmax(spectrum) * sr / len(out)
+    assert abs(peak_hz - 200 * factor) < 2  # ...and a semitone higher
+    assert shift_pitch(tone, 1.0) is tone
+
+
+def test_breath_gate_silences_pauses_but_keeps_words():
+    from ship_computer.voice import _breath_gate
+
+    sr = 22050
+    rng = np.random.default_rng(0)
+    word = 0.5 * np.sin(2 * np.pi * 180 * np.arange(sr // 2) / sr)
+    breath = 0.003 * rng.standard_normal(sr // 2)  # about -44 dB below the word
+    x = np.concatenate([word, breath, word]).astype(np.float32)
+    y = _breath_gate(x, sr)
+    mid = slice(sr // 2 + 2000, sr - 2000)
+    assert np.sqrt(np.mean(y[mid] ** 2)) < 0.25 * np.sqrt(np.mean(x[mid] ** 2))
+    words = slice(2000, sr // 2 - 2000)
+    assert np.allclose(y[words], x[words], atol=0.01)
+
+
+def test_officer_voice_keeps_speed_and_adds_a_pause(monkeypatch):
+    from types import SimpleNamespace
+
+    from ship_computer.voice import VOICE_STYLES, Speaker
+
+    style = VOICE_STYLES["officer"]
+    assert style.pitch > 0 and style.pause > 0
+    assert style.noise_scale < 0.4 and style.noise_w_scale < 0.3  # flatter, more regular than before
+    sr = 22050
+    speaker = Speaker(Settings())  # officer persona -> officer style
+    assert abs(speaker.pitch_factor - 2 ** (style.pitch / 12)) < 1e-9
+
+    class FakeVoice:  # returns 1 s of tone per unit of length_scale, as Piper stretches speech
+        def synthesize(self, text, syn_config):
+            n = int(sr * syn_config.length_scale)
+            yield SimpleNamespace(sample_rate=sr, audio_float_array=0.3 * np.sin(np.arange(n) / 10))
+
+    speaker._voice = FakeVoice()
+    speaker._syn_config = SimpleNamespace(length_scale=speaker.pitch_factor / speaker.rate)
+    audio, rate = speaker.synthesize("Test.")
+    spoken = len(audio) - int(style.pause * sr)
+    assert abs(spoken - sr / speaker.rate) < 50  # pitch raised, duration unchanged
+    assert not audio[-int(style.pause * sr):].any()  # then exact silence
+
+    s = Settings(voice_pitch=-style.pitch)
+    assert Speaker(s).pitch_factor == 1.0  # voice_pitch can undo the lift

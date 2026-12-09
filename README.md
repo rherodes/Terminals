@@ -127,6 +127,7 @@ conversation_timeout = 300      # seconds of silence before a fresh conversation
 voice_style = ""                # "officer" or "ship"; empty = match the persona
 voice = ""                      # any Piper voice (https://rhasspy.github.io/piper-samples/); empty = the style's
 speaking_rate = 0               # 0 = the style's rate; below 1 is slower
+voice_pitch = 0                 # semitones added to the style's pitch; -1 undoes the officer's lift
 voice_effects = true            # the style's effects chain
 chirps = true
 
@@ -336,10 +337,14 @@ confirm = true
 There are two voice styles. Each persona picks its own unless you set `voice_style`.
 
 **Officer** (with the `officer` persona) is an android crew member speaking in the room. It
-uses a clear, mid-pitched American male voice, Piper's `en_US-ryan-high`, shaped to sound:
+uses a clear American male voice, Piper's `en_US-ryan-high`, shaped to sound:
 
-- **even:** regular, unhurried timing (Piper's phoneme-length variation turned down) and a
-  steady timbre
+- **light:** raised one semitone to a slightly higher, lighter register, without changing
+  the speed
+- **even:** flat intonation and very regular, measured timing (Piper's pitch and
+  phoneme-length variation turned well down), a touch slower than normal speech
+- **deliberate:** a short, exact pause after each sentence
+- **clean:** breaths and hiss between words faded to silence
 - **precise:** rumble removed and a 3 to 5 kHz presence lift for crisp consonants
 - **composed:** loudness gently evened out, so the delivery stays flat and uninflected
 - **slightly synthetic:** a barely-there comb filter, and no room reverb
@@ -349,9 +354,10 @@ clear female voice, `en_US-amy-medium`, slowed slightly, with an intercom tone, 
 metallic edge and a small bright room reverb.
 
 Both are evocations of a style, not clones of any actor's voice; the chirps are original
-tones. To adjust the sound, try another Piper voice: `en_US-joe-medium` or
+tones. The officer is tuned towards the traits of a calm android delivery, not modelled on
+recordings of anyone. To adjust the sound, try another Piper voice: `en_US-joe-medium` or
 `en_GB-alan-medium` for the officer, `en_US-lessac-medium` for the ship. You can also change
-`speaking_rate`, or turn `voice_effects` off.
+`speaking_rate` or `voice_pitch`, or turn `voice_effects` off.
 
 ## Tests
 

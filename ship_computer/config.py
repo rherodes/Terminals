@@ -62,6 +62,7 @@ class Settings:
     voice_style: str = ""
     voice: str = ""  # a Piper voice name; empty = the style's voice
     speaking_rate: float = 0.0  # 0 = the style's rate; <1 slower, >1 faster
+    voice_pitch: float = 0.0  # semitones added to the style's pitch; e.g. -1 to undo the officer's lift
     voice_effects: bool = True
     output_device: str = ""
     chirps: bool = True
