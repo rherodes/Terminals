@@ -240,3 +240,65 @@ def test_officer_fx_evens_out_loudness():
     after = rms(out[2000: sr // 2]) / rms(out[sr // 2 + 2000:])
     assert after < before * 0.6  # quiet passages brought up, loud ones held down
     assert np.max(np.abs(out)) <= 0.86
+
+
+# --- Wake word, then a pause, then the request (with the chirp playing) ---------
+
+def test_wake_word_pause_request_with_partial_chirp():
+    clock = Clock()
+    p = WakeWordParser(follow_up_seconds=8, clock=clock)
+    assert p.partial("computer").kind == "wake"  # chirp while still talking
+    assert p.final("computer") is None  # already chirped; now waiting
+    assert p.awaiting
+    clock.t = 2
+    e = p.final("what time is it")
+    assert (e.kind, e.text) == ("request", "what time is it")
+
+
+def test_chirp_noise_is_not_a_request():
+    clock = Clock()
+    p = WakeWordParser(follow_up_seconds=8, clock=clock)
+    assert p.final("computer the").kind == "wake"  # filler heard from the chirp
+    clock.t = 1
+    assert p.final("uh") is None and p.awaiting  # more noise: still waiting
+    clock.t = 3
+    assert p.final("set a timer").text == "set a timer"
+    clock.t = 20
+    assert not p.timed_out()  # answered, so no timeout later
+
+
+def test_noise_does_not_extend_the_wait():
+    clock = Clock()
+    p = WakeWordParser(follow_up_seconds=8, clock=clock)
+    p.final("computer")
+    clock.t = 7
+    p.final("the")
+    clock.t = 8.5
+    assert p.timed_out()
+
+
+def test_chirps_do_not_mute_the_microphone(monkeypatch):
+    import threading
+
+    from ship_computer.voice import Speaker
+
+    speaker = Speaker(Settings())
+    busy_while_playing = []
+    played = threading.Event()
+
+    def fake_play(audio, sr):
+        busy_while_playing.append(speaker.busy.is_set())
+        played.set()
+
+    monkeypatch.setattr(speaker, "_play", fake_play)
+    monkeypatch.setattr(speaker, "synthesize", lambda text: (np.zeros(10, dtype=np.float32), 22050))
+    speaker._thread.start()
+
+    speaker.chirp("listening")
+    assert not speaker.busy.is_set()  # the mic keeps listening during a chirp
+    speaker.wait()
+    speaker.say("Affirmative.")
+    assert speaker.busy.is_set()  # muted from the moment speech is queued
+    speaker.wait()
+    assert busy_while_playing == [False, True]
+    assert not speaker.busy.is_set()

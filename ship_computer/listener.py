@@ -52,6 +52,17 @@ def mic_level(data: bytes) -> float:
     return min(1.0, max(0.0, (db + 60.0) / 50.0))
 
 
+# Words the recogniser sometimes produces from noise (such as the computer's own
+# chirp). A request made only of these is treated as no request.
+_FILLER = {"the", "a", "an", "uh", "um", "huh", "hmm", "oh", "ah", "and", "but", "so"}
+
+
+def _request_text(text: str) -> str:
+    """The request, or "" if it is empty or only filler words."""
+    text = text.strip()
+    return "" if all(w in _FILLER for w in text.split()) else text
+
+
 @dataclass
 class WakeEvent:
     """Something the main loop should react to."""
@@ -118,14 +129,16 @@ class WakeWordParser:
         if not text:
             return None
         if self.awaiting:
-            self._awaiting_until = None
             m = self._re.match(text)  # "Computer ... computer, what time is it?"
-            request = m.group(1).strip() if m else text
-            return WakeEvent("request", request) if request else None
+            request = _request_text(m.group(1) if m else text)
+            if not request:
+                return None  # only noise: keep waiting until the same deadline
+            self._awaiting_until = None
+            return WakeEvent("request", request)
         m = self._re.match(text)
         if not m:
             return None
-        request = m.group(1).strip()
+        request = _request_text(m.group(1))
         if request:
             return WakeEvent("request", request)
         # A bare "Computer": listen for the request in the next utterance.

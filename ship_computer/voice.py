@@ -180,8 +180,10 @@ def speakable(text: str) -> str:
 class Speaker:
     """Speaks text in order on a background thread.
 
-    `busy` is set while anything is queued or playing, so the microphone can be
-    ignored and the computer does not hear itself.
+    `busy` is set while speech is queued or playing, so the microphone can be
+    ignored and the computer does not hear itself. Chirps do not set it: they are
+    short tones the recogniser does not take for words, and muting for them would
+    cut off the request that follows "Computer" (unmuting resets the recogniser).
     """
 
     def __init__(self, settings: Settings):
@@ -193,7 +195,7 @@ class Speaker:
         # Items to play, in order: ("say", text) or ("chirp", name).
         self._q: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self.busy = threading.Event()
-        self._pending = 0  # items queued or playing; busy is set while > 0
+        self._pending = 0  # speech items queued or playing; busy is set while > 0
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="speaker", daemon=True)
 
@@ -252,10 +254,11 @@ class Speaker:
     # -- internals --
 
     def _enqueue(self, item: tuple[str, object]) -> None:
-        # Set busy before the item is visible, so the mic is muted with no gap.
-        with self._lock:
-            self._pending += 1
-            self.busy.set()
+        # Speech sets busy before the item is visible, so the mic is muted with no gap.
+        if item[0] == "say":
+            with self._lock:
+                self._pending += 1
+                self.busy.set()
         self._q.put(item)
 
     def _play(self, audio: np.ndarray, sr: int) -> None:
@@ -280,10 +283,11 @@ class Speaker:
                 print(f"[voice] {e}")
             finally:
                 self._q.task_done()
-                with self._lock:
-                    self._pending -= 1
-                    if self._pending == 0:
-                        self.busy.clear()
+                if item[0] == "say":
+                    with self._lock:
+                        self._pending -= 1
+                        if self._pending == 0:
+                            self.busy.clear()
 
 
 def save_wav(path: Path, audio: np.ndarray, sr: int) -> None:
