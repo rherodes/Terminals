@@ -69,6 +69,8 @@ class Settings:
     # Smart-home devices controlled through IFTTT Webhooks: one [[device]] table
     # each in config.toml (see devices.py). Empty = no device control.
     device: list = field(default_factory=list)
+    # Seconds a camera stays on the status display after it is asked for.
+    camera_timeout: float = 120.0
 
 
 def load_settings(path: Path = CONFIG_FILE) -> Settings:

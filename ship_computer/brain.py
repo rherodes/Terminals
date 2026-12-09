@@ -52,7 +52,7 @@ class Brain:
         # Fixed order, so the prompt cache stays valid.
         self.tools: list[dict] = list(MEMORY_TOOLS) if memory is not None else []
         if self.devices is not None:
-            self.tools.append(self.devices.tool())
+            self.tools.extend(self.devices.tools())  # control_device and/or show_camera
         if settings.web_search:
             self.tools.append({"type": "web_search_20260318", "name": "web_search", "max_uses": 3})
 
@@ -173,6 +173,10 @@ class Brain:
         if block.name == "control_device" and self.devices is not None:
             text, is_error = self.devices.run_tool(block.input)
             self.on_event("device", input=block.input, result=text, error=is_error)
+        elif block.name == "show_camera" and self.devices is not None:
+            text, is_error, media = self.devices.run_camera_tool(block.input)
+            if not is_error:  # media is None for "off"
+                self.on_event("media", media=media)
         elif self.memory is None:
             text, is_error = f"Unknown tool {block.name}", True
         else:

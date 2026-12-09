@@ -17,6 +17,7 @@ Computer: (chirp) No precipitation is forecast today. I assume you do not expect
 | Answer | Claude (`claude-opus-5-5`), streamed, with optional web search | Claude API |
 | Voice | [Piper](https://github.com/rhasspy/piper) neural TTS + an effects chain | On your machine, offline |
 | Devices (optional) | Smart-home commands through [IFTTT](https://ifttt.com) Webhooks | IFTTT |
+| Cameras (optional) | Camera pictures and MJPEG feeds on the status display | Your local network |
 
 Audio never leaves your computer. Speech that doesn't start with the wake word is thrown
 away. Only the text of a "Computer, …" request is sent to Claude. The microphone is ignored
@@ -292,6 +293,43 @@ How it behaves:
 
 `computer ifttt unlink` removes the key. Delete the `[[device]]` tables to turn device
 control off.
+
+### Cameras on the status display
+
+Ask "Computer, show me the front door camera" and the camera's picture or live feed takes the
+place of the panels on the status display. "Computer, close the camera" takes it off; it also
+closes by itself after two minutes (`camera_timeout = 120` in `config.toml`). Claude can't
+see the picture, so it only says that the camera is on the display.
+
+IFTTT can only send commands; it can't return pictures or video. So give each camera the
+addresses it, or your camera hub, already provides:
+
+```toml
+[[device]]
+name = "front door camera"
+camera = { snapshot = "http://192.168.1.50/snapshot.jpg", stream = "http://192.168.1.50/video.mjpg" }
+
+[[device]]
+name = "garage"
+actions = { open = "garage_open", close = "garage_close" }   # IFTTT commands, as above
+camera = { snapshot = "http://user:password@192.168.1.51/cgi-bin/snapshot.cgi" }
+confirm = true
+```
+
+- `snapshot` is an address that returns one JPEG or PNG image. `stream` is an MJPEG video
+  address. Either one is enough. "Live" uses the stream, or a fresh snapshot every second if
+  there is no stream; "still" shows a snapshot refreshed every 10 seconds.
+- Many cameras offer these directly; check the camera's manual for "snapshot URL" or
+  "MJPEG". RTSP-only cameras (and cloud cameras such as Ring, Nest or Wyze) need a
+  local hub that re-serves them as MJPEG or snapshots, such as
+  [go2rtc](https://github.com/AlexxIT/go2rtc), [Frigate](https://frigate.video),
+  docker-wyze-bridge, or Home Assistant.
+- A username and password can go in the address (`http://user:password@...`); basic and
+  digest sign-in both work. The app fetches the images itself, so camera addresses and
+  passwords never reach the browser.
+- A feed is served only while it is on screen, and only for the camera that was asked for;
+  at any other time the display refuses camera requests. Keep `display_host = "127.0.0.1"`
+  unless you want the feed visible to other devices on your network.
 
 ## About the voice
 

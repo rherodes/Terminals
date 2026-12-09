@@ -18,6 +18,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
+from . import cameras as cams
+
 LOG_LIMIT = 40  # event-log entries kept
 TEXT_LIMIT = 4000  # characters kept of a growing field such as the response
 
@@ -54,6 +56,9 @@ class StatusBoard:
             "latency_ms": None,
             "last_error": "",
             "log": [],
+            # The camera on screen, set by the show_camera tool, or None:
+            # {device, slug, mode, source: "stream" | "snapshot", refresh, t, until}
+            "media": None,
         }
         self._state.update(initial)
 
@@ -114,9 +119,11 @@ def _page() -> bytes:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Serves the page (/), a JSON snapshot (/state) and the live stream (/events)."""
+    """Serves the page (/), a JSON snapshot (/state), the live stream (/events)
+    and, while one is on screen, a camera (/camera/<slug>/snapshot or /stream)."""
 
     board: StatusBoard  # set on the subclass made by DisplayServer
+    cameras: dict = {}  # slug -> Camera, replaced by DisplayServer.set_cameras
 
     def log_message(self, *args) -> None:  # keep the console quiet
         pass
@@ -139,8 +146,58 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path == "/events":
             self._stream()
+        elif self.path.startswith("/camera/"):
+            self._camera(self.path.split("?", 1)[0].split("/")[2:])
         else:
             self.send_error(404)
+
+    # -- cameras --
+
+    def _showing(self, slug: str) -> bool:
+        """Is this camera on the display right now? Feeds are served only then."""
+        media = self.board.get("media")
+        return bool(media) and media.get("slug") == slug and time.time() < media.get("until", 0)
+
+    def _camera(self, parts: list[str]) -> None:
+        if len(parts) != 2 or parts[1] not in ("snapshot", "stream"):
+            self.send_error(404)
+            return
+        slug, kind = parts
+        cam = self.cameras.get(slug)
+        url = getattr(cam, kind, "") if cam else ""
+        if not url or not self._showing(slug):
+            self.send_error(404)  # never act as an open proxy to the cameras
+            return
+        try:
+            if kind == "snapshot":
+                data, ctype = cams.fetch_snapshot(url)
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            upstream = cams.open_stream(url)
+        except (OSError, ValueError) as e:
+            self.send_error(502, f"Camera unavailable: {e}")
+            return
+        # MJPEG: pass the camera's bytes through until the camera leaves the
+        # display, the camera stops, or the browser goes away.
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", upstream.headers.get("Content-Type"))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            while self._showing(slug):
+                chunk = upstream.read1(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            upstream.close()
 
     def _stream(self) -> None:
         """Server-Sent Events: send the state now, then again after every change."""
@@ -183,7 +240,12 @@ class DisplayServer:
         # Print 127.0.0.1 rather than "localhost", which may resolve to IPv6 and fail.
         shown = "127.0.0.1" if host in ("127.0.0.1", "localhost", "0.0.0.0", "") else host
         self.url = f"http://{shown}:{self.httpd.server_port}/"
+        self._handler = handler
         self._thread = threading.Thread(target=self.httpd.serve_forever, name="display", daemon=True)
+
+    def set_cameras(self, cameras: dict) -> None:
+        """Tell the server which cameras exist (slug -> cameras.Camera)."""
+        self._handler.cameras = dict(cameras)
 
     def start(self) -> "DisplayServer":
         self._thread.start()

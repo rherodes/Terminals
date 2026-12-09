@@ -17,6 +17,14 @@ room lights", and list those events in config.toml:
     actions = { open = "garage_open", close = "garage_close" }
     confirm = true    # ask "Please confirm" before acting
 
+    [[device]]
+    name = "front door camera"
+    camera = { snapshot = "http://192.168.1.50/snapshot.jpg", stream = "http://192.168.1.50/video.mjpg" }
+
+A device with a `camera` can be shown on the status display ("Computer, show
+me the front door camera"); see cameras.py. A camera needs no IFTTT actions,
+though it may have some (say, to start a recording).
+
 Claude gets a `control_device` tool that can only fire the events listed here.
 Triggering an event sends one HTTPS request to maker.ifttt.com with your
 Webhooks key; an optional value goes along as `value1` for the applet to use.
@@ -35,6 +43,7 @@ import getpass
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +52,7 @@ from dataclasses import dataclass, field
 
 import keyring
 
+from .cameras import Camera, valid_url
 from .config import CONFIG_DIR
 
 KEYRING_SERVICE = "ship-computer"
@@ -130,6 +140,33 @@ class Device:
     name: str
     actions: dict[str, Action]
     confirm: bool = False  # ask the crew member to confirm before acting
+    camera: Camera | None = None  # images for the status display, if any
+
+    @property
+    def slug(self) -> str:
+        """URL-safe id, used in the display server's /camera/<slug>/ paths."""
+        return re.sub(r"[^a-z0-9]+", "-", self.name).strip("-") or "camera"
+
+
+def _parse_camera(spec: object, where: str, problems: list[str]) -> Camera | None:
+    """A `camera = { snapshot = "...", stream = "..." }` table, or None if invalid."""
+    if not isinstance(spec, dict):
+        problems.append(f"{where}: camera must be a table, e.g. camera = {{ snapshot = \"http://...\" }}")
+        return None
+    unknown = set(spec) - {"snapshot", "stream"}
+    if unknown:
+        problems.append(f"{where}: camera: ignoring unknown keys {', '.join(sorted(unknown))}")
+    urls = {}
+    for key in ("snapshot", "stream"):
+        url = str(spec.get(key, "")).strip()
+        if url and not valid_url(url):
+            problems.append(f"{where}: camera {key} must be an http:// or https:// address")
+            url = ""
+        urls[key] = url
+    if not (urls["snapshot"] or urls["stream"]):
+        problems.append(f"{where}: camera needs a snapshot or stream address")
+        return None
+    return Camera(urls["snapshot"], urls["stream"])
 
 
 def parse_devices(entries: list) -> tuple[list[Device], list[str]]:
@@ -150,9 +187,11 @@ def parse_devices(entries: list) -> tuple[list[Device], list[str]]:
         if name in seen:
             problems.append(f"{where}: listed twice")
             continue
-        raw = entry.get("actions")
-        if not isinstance(raw, dict) or not raw:
-            problems.append(f"{where}: needs actions, e.g. actions = {{ on = \"event_name\" }}")
+        camera = _parse_camera(entry["camera"], where, problems) if "camera" in entry else None
+        raw = entry.get("actions", {})
+        if not isinstance(raw, dict) or (not raw and camera is None):
+            if "camera" not in entry or raw:  # a broken camera was already reported
+                problems.append(f"{where}: needs actions, e.g. actions = {{ on = \"event_name\" }}, or a camera")
             continue
         actions: dict[str, Action] = {}
         for action_name, spec in raw.items():
@@ -168,12 +207,12 @@ def parse_devices(entries: list) -> tuple[list[Device], list[str]]:
                 problems.append(f"{where}, action '{action_name}': '{event}' is not a valid IFTTT event name")
                 continue
             actions[action_name] = Action(action_name, event, value)
-        unknown = set(entry) - {"name", "actions", "confirm"}
+        unknown = set(entry) - {"name", "actions", "confirm", "camera"}
         if unknown:
             problems.append(f"{where}: ignoring unknown keys {', '.join(sorted(unknown))}")
-        if actions:
+        if actions or camera is not None:
             seen.add(name)
-            devices.append(Device(name, actions, bool(entry.get("confirm", False))))
+            devices.append(Device(name, actions, bool(entry.get("confirm", False)), camera))
     return devices, problems
 
 
@@ -200,10 +239,22 @@ class DeviceHub:
     devices: list[Device]
     key: Callable[[], str | None] = stored_key
     post: Callable[[str, dict], tuple[int, str]] = _post
+    camera_timeout: float = 120.0  # seconds a camera stays on the display
+    clock: Callable[[], float] = time.time
     by_name: dict[str, Device] = field(init=False)
 
     def __post_init__(self) -> None:
         self.by_name = {d.name: d for d in self.devices}
+
+    @property
+    def controllable(self) -> list[Device]:
+        """Devices with IFTTT actions."""
+        return [d for d in self.devices if d.actions]
+
+    @property
+    def cameras(self) -> dict[str, Camera]:
+        """Camera devices by slug, for the display server."""
+        return {d.slug: d.camera for d in self.devices if d.camera is not None}
 
     def __bool__(self) -> bool:
         return bool(self.devices)
@@ -242,7 +293,7 @@ class DeviceHub:
 
     def tool(self) -> dict:
         """The `control_device` tool, limited to the configured devices and actions."""
-        actions = sorted({a for d in self.devices for a in d.actions})
+        actions = sorted({a for d in self.controllable for a in d.actions})
         return {
             "name": "control_device",
             "description": (
@@ -254,7 +305,7 @@ class DeviceHub:
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "device": {"type": "string", "enum": [d.name for d in self.devices]},
+                    "device": {"type": "string", "enum": [d.name for d in self.controllable]},
                     "action": {"type": "string", "enum": actions},
                     "value": {"type": "string",
                               "description": "Only for actions that take a value, as described in the system prompt."},
@@ -267,22 +318,95 @@ class DeviceHub:
             },
         }
 
+    def camera_tool(self) -> dict:
+        """The `show_camera` tool, limited to the configured cameras."""
+        names = [d.name for d in self.devices if d.camera is not None]
+        return {
+            "name": "show_camera",
+            "description": (
+                "Show a camera's picture or live feed on the status display, or take it off. "
+                "Use it only when the crew member asks to see a camera. You cannot see the image yourself."
+            ),
+            "eager_input_streaming": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "device": {"type": "string", "enum": names},
+                    "mode": {"type": "string", "enum": ["live", "still", "off"],
+                             "description": "live = video feed; still = a picture, refreshed every few seconds; "
+                                            "off = take the camera off the display."},
+                },
+                "required": ["device", "mode"],
+                "additionalProperties": False,
+            },
+        }
+
+    def tools(self) -> list[dict]:
+        """The tools to offer Claude, in a fixed order (keeps the prompt cache valid)."""
+        tools = []
+        if self.controllable:
+            tools.append(self.tool())
+        if self.cameras:
+            tools.append(self.camera_tool())
+        return tools
+
     def prompt(self) -> str:
-        """System-prompt text listing what can be controlled."""
-        lines = []
-        for d in self.devices:
-            acts = ", ".join(f"{a.name} (value: {a.value})" if a.value else a.name for a in d.actions.values())
-            lines.append(f"- {d.name}: {acts}" + ("; needs confirmation" if d.confirm else ""))
-        return (
-            "Devices: through IFTTT you can operate these devices with the control_device tool, and no "
-            "others:\n" + "\n".join(lines) + "\n"
-            "This is the only exception to the rule that you cannot control physical systems; for anything "
-            "not listed, that rule still applies. Act only when asked to operate a device. If the device or "
-            "action is unclear, ask one question beginning \"Please specify\". For a device that needs "
-            "confirmation, first ask \"Please confirm: <the command>\" and act only if the crew member's next "
-            "request confirms it. Afterwards, say in one short sentence that the command was sent; never claim "
-            "the device has changed, since you cannot see it."
-        )
+        """System-prompt text listing what can be controlled and shown."""
+        parts = []
+        if self.controllable:
+            lines = []
+            for d in self.controllable:
+                acts = ", ".join(f"{a.name} (value: {a.value})" if a.value else a.name for a in d.actions.values())
+                lines.append(f"- {d.name}: {acts}" + ("; needs confirmation" if d.confirm else ""))
+            parts.append(
+                "Devices: through IFTTT you can operate these devices with the control_device tool, and no "
+                "others:\n" + "\n".join(lines) + "\n"
+                "This is the only exception to the rule that you cannot control physical systems; for anything "
+                "not listed, that rule still applies. Act only when asked to operate a device. If the device or "
+                "action is unclear, ask one question beginning \"Please specify\". For a device that needs "
+                "confirmation, first ask \"Please confirm: <the command>\" and act only if the crew member's next "
+                "request confirms it. Afterwards, say in one short sentence that the command was sent; never claim "
+                "the device has changed, since you cannot see it."
+            )
+        cams = [d.name for d in self.devices if d.camera is not None]
+        if cams:
+            parts.append(
+                "Cameras: with the show_camera tool you can put these cameras on the status display, and no "
+                "others: " + ", ".join(cams) + ". Show one only when asked to see it; a camera leaves the "
+                "display by itself after a few minutes, or when asked, with mode off. You cannot see the "
+                "picture, so never describe it; say in one short sentence that it is on the display."
+            )
+        return "\n\n".join(parts)
+
+    def run_camera_tool(self, data: object) -> tuple[str, bool, dict | None]:
+        """Run one show_camera call. Returns (result text, is_error, display media or None).
+
+        The media dict goes on the status board; None with no error means "take it off".
+        """
+        if not isinstance(data, dict):
+            return "Invalid input: input must be an object", True, None
+        device, mode = data.get("device"), data.get("mode")
+        if not isinstance(device, str) or mode not in ("live", "still", "off"):
+            return "Invalid input: device must be a string and mode live, still or off", True, None
+        if mode == "off":
+            return "The camera is off the display.", False, None
+        d = self.by_name.get(" ".join(device.lower().split()))
+        if d is None or d.camera is None:
+            cams = ", ".join(x.name for x in self.devices if x.camera is not None)
+            return f"Unknown camera '{device}'. Known cameras: {cams}.", True, None
+        cam = d.camera
+        # live: the stream if there is one, else snapshots every second.
+        # still: a snapshot refreshed every 10 seconds, else the stream.
+        if mode == "live" and cam.stream or not cam.snapshot:
+            source, refresh = "stream", 0
+        else:
+            source, refresh = "snapshot", 1 if mode == "live" else 10
+        now = self.clock()
+        media = {"device": d.name, "slug": d.slug, "mode": mode, "source": source,
+                 "refresh": refresh, "t": now, "until": now + self.camera_timeout}
+        what = "live feed" if source == "stream" or mode == "live" else "picture"
+        return (f"Showing the {what} from the {d.name} on the status display for the next "
+                f"{int(self.camera_timeout // 60) or 1} minutes. You cannot see it yourself."), False, media
 
     def run_tool(self, data: object) -> tuple[str, bool]:
         """Run one control_device call. Returns (result text, is_error)."""
@@ -301,9 +425,9 @@ class DeviceHub:
         return self.trigger(device, " ".join(action.lower().split()), str(value).strip())
 
 
-def load_hub(entries: list) -> DeviceHub | None:
+def load_hub(entries: list, camera_timeout: float = 120.0) -> DeviceHub | None:
     """Build the hub from config, printing any problems. None if no devices are configured."""
     devices, problems = parse_devices(entries)
     for p in problems:
         print(f"[devices] {p}")
-    return DeviceHub(devices) if devices else None
+    return DeviceHub(devices, camera_timeout=camera_timeout) if devices else None

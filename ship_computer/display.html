@@ -197,6 +197,28 @@
   .log li.alert .msg { color: var(--red); }
   .log li:first-child { animation: arrive 0.6s ease-out; }
 
+  /* Visual: a camera picture or feed. While one is shown it takes the place of
+     the panels and the event log (rows 3-4 of the grid), on every screen size. */
+  .media { grid-row: 3 / 5; grid-column: 1 / -1; display: none; flex-direction: column; min-height: 0; }
+  body.media-on .media { display: flex; }
+  body.media-on .panels, body.media-on .log, body.media-on .stream { display: none; }
+  .media-frame {
+    position: relative; flex: 1; min-height: 120px; overflow: hidden;
+    border: 2px solid var(--gold); border-radius: 0 22px 22px 0; background: #07050a;
+  }
+  /* Absolutely placed, so a large image never stretches the grid. */
+  .media-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .media-msg {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--gold); font-size: clamp(14px, 2.4vh, 26px); animation: pulse 1.4s ease-in-out infinite;
+  }
+  .media-msg[hidden] { display: none; }
+  .media-foot {
+    display: flex; justify-content: space-between; gap: 12px; margin-top: 6px;
+    font-size: clamp(10px, 1.5vh, 15px); color: var(--lavender);
+  }
+  .media-foot .live { color: var(--red); }
+
   .stream { grid-area: stream; align-self: end; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 8px; font-size: clamp(9px, 1.25vh, 13px); color: var(--dim); }
   .stream span:nth-child(3n) { color: var(--violet); }
   .stream span:nth-child(7n) { color: var(--orange); }
@@ -316,6 +338,16 @@
           <dt>Fault</dt><dd id="fault">None</dd>
         </dl>
       </div>
+    </section>
+
+    <!-- Visual: shown only while a camera is on the display (body.media-on). -->
+    <section class="media panel" id="media" style="--c: var(--gold)" aria-live="polite">
+      <h2><span class="lbl" id="media-name">Visual</span><span class="rule"></span></h2>
+      <div class="media-frame">
+        <img id="media-img" alt="Camera view">
+        <div class="media-msg" id="media-msg">Acquiring signal</div>
+      </div>
+      <div class="media-foot"><span id="media-mode">—</span><span id="media-left">—</span></div>
     </section>
 
     <section class="log panel" style="--c: var(--tan)">
@@ -448,6 +480,39 @@
       if (ol.firstChild) ol.firstChild.dataset.key = String(S.log[0].t);
     }
     renderLevel();
+    renderMedia();
+  }
+
+  // Visual: show the camera named in S.media until it expires. The image comes
+  // from this computer's display server, which fetches it from the camera.
+  let mediaKey = null, mediaTimer = null;
+  const mediaImg = $("media-img"), mediaMsg = $("media-msg");
+  const showMsg = (text) => { mediaMsg.textContent = text; mediaMsg.hidden = !text; };
+  mediaImg.onload = () => showMsg("");
+  mediaImg.onerror = () => { if (mediaKey && mediaImg.getAttribute("src")) showMsg("Signal lost"); };
+
+  function renderMedia() {
+    const serverNow = Date.now() / 1000 + offset;
+    const m = connected && S && S.media && serverNow < S.media.until ? S.media : null;
+    document.body.classList.toggle("media-on", !!m);
+    const key = m ? `${m.slug}|${m.t}|${m.source}` : null;
+    if (key !== mediaKey) {
+      mediaKey = key;
+      clearInterval(mediaTimer);
+      mediaTimer = null;
+      mediaImg.removeAttribute("src");  // also closes an open video stream
+      if (m) {
+        showMsg("Acquiring signal");
+        const base = `camera/${encodeURIComponent(m.slug)}/${m.source}`;
+        const load = () => { mediaImg.src = `${base}?n=${Date.now()}`; };
+        load();
+        if (m.source === "snapshot" && m.refresh) mediaTimer = setInterval(load, m.refresh * 1000);
+        set("media-name", "Visual: " + m.device);
+        if (m.source === "stream") set("media-mode", "\u25CF Live feed", "live");
+        else set("media-mode", m.refresh <= 1 ? "Live (stills)" : `Still, refreshed every ${m.refresh}s`, "");
+      }
+    }
+    if (m) set("media-left", `Closes in ${dur(m.until - serverNow)}`);
   }
 
   // Light meter segments in proportion to the mic level; the top ones turn hot.
@@ -462,6 +527,7 @@
 
   // Once a second: clock, stardate, uptime and the conversation countdown.
   function tick() {
+    renderMedia();  // closes the visual when its time is up
     const now = new Date();
     set("clock", clockStr(now));
     set("side-sd", "05-" + stardate(now));

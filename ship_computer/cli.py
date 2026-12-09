@@ -29,7 +29,8 @@ def start_display(settings, board):
         return None
     print(f"Status display: {server.url}")
     if settings.display_host not in ("127.0.0.1", "localhost"):
-        print("[display] Warning: the display is reachable from your network and shows your requests.")
+        print("[display] Warning: the display is reachable from your network and shows your requests"
+              " and any camera you ask to see.")
     if settings.display_open_browser:
         import webbrowser
 
@@ -84,9 +85,11 @@ def run(args: argparse.Namespace) -> int:
         board.update(memory=memory.stats())
     from .devices import load_hub
 
-    device_hub = load_hub(settings.device)  # None unless [[device]] tables are configured
+    device_hub = load_hub(settings.device, settings.camera_timeout)  # None unless [[device]] tables exist
     if device_hub is not None:
         board.log(f"{len(device_hub.devices)} IFTTT devices available.", "info")
+        if display is not None:
+            display.set_cameras(device_hub.cameras)  # the display fetches camera images itself
     brain = Brain(auth.make_client(), settings, memory, device_hub)
     # The microphone is ignored whenever the speaker has anything to say.
     listener = Listener(settings, is_muted=speaker.busy.is_set)
@@ -101,6 +104,9 @@ def run(args: argparse.Namespace) -> int:
                 board.update(memory=memory.stats())
         elif kind == "device":
             board.log(d["result"].split(". ")[0] + ".", "alert" if d["error"] else "claude")
+        elif kind == "media":
+            board.update(media=d["media"])
+            board.log(f"Visual: {d['media']['device']}." if d["media"] else "Visual closed.", "info")
         elif kind == "search":
             board.log("Searching the web.", "claude")
         elif kind == "encoded" and memory is not None:
@@ -339,6 +345,9 @@ def ifttt_cmd(args: argparse.Namespace) -> int:
             print(f"  {d.name}" + ("  (asks for confirmation)" if d.confirm else ""))
             for a in d.actions.values():
                 print(f"      {a.name:12} -> event {a.event}" + (f"  (value: {a.value})" if a.value else ""))
+            if d.camera is not None:
+                kinds = " and ".join(k for k in ("snapshot", "stream") if getattr(d.camera, k))
+                print(f"      camera       -> {kinds} (shown on the status display)")
         return 0
     # test DEVICE ACTION [VALUE]: fire it directly, without Claude or confirmation
     if hub is None:
