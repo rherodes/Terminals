@@ -362,3 +362,10 @@ def test_officer_voice_keeps_speed_and_adds_a_pause(monkeypatch):
 
     s = Settings(voice_pitch=-style.pitch)
     assert Speaker(s).pitch_factor == 1.0  # voice_pitch can undo the lift
+
+
+def test_officer_aspires_to_understand_humans_without_claiming_to_be_one():
+    from ship_computer.persona import OFFICER_PROMPT
+
+    assert "Aspiration:" in OFFICER_PROMPT
+    assert "never claim to have feelings or to be human" in OFFICER_PROMPT

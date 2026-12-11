@@ -149,7 +149,9 @@ vosk_model = "vosk-model-small-en-us-0.15"   # larger models are more accurate: 
 The default persona, `officer`, follows the
 [Ship Computer Persona Bible](https://claude.ai/artifact/BVRj9DLwL3DP1EHbhJxWUc). It is a
 precise, earnest, curious synthetic officer that speaks without contractions, leads with the
-answer, and admits what it cannot do. It is inspired by an android character's temperament,
+answer, and admits what it cannot do. It quietly hopes to understand people better, and
+now and then mentions a human habit it is still learning, but it never claims to have
+feelings or to be human. It is inspired by an android character's temperament,
 but it never claims to be that character, quotes the show, or imitates an actor's voice. Its
 system prompt and fixed spoken lines (startup, reset, errors) live in `ship_computer/persona.py`.
 
