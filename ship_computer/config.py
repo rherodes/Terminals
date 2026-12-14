@@ -72,6 +72,9 @@ class Settings:
     device: list = field(default_factory=list)
     # Seconds a camera stays on the status display after it is asked for.
     camera_timeout: float = 120.0
+    # show_image: pictures from the web on the status display (needs the display).
+    show_images: bool = True
+    image_timeout: float = 120.0  # seconds a picture stays on the display
 
 
 def load_settings(path: Path = CONFIG_FILE) -> Settings:

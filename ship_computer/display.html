@@ -340,7 +340,7 @@
       </div>
     </section>
 
-    <!-- Visual: shown only while a camera is on the display (body.media-on). -->
+    <!-- Visual: shown only while a camera or a web picture is on the display (body.media-on). -->
     <section class="media panel" id="media" style="--c: var(--gold)" aria-live="polite">
       <h2><span class="lbl" id="media-name">Visual</span><span class="rule"></span></h2>
       <div class="media-frame">
@@ -503,12 +503,15 @@
       mediaImg.removeAttribute("src");  // also closes an open video stream
       if (m) {
         showMsg("Acquiring signal");
-        const base = `camera/${encodeURIComponent(m.slug)}/${m.source}`;
+        const base = m.source === "image" ? `image/${encodeURIComponent(m.id)}`
+                                          : `camera/${encodeURIComponent(m.slug)}/${m.source}`;
         const load = () => { mediaImg.src = `${base}?n=${Date.now()}`; };
         load();
         if (m.source === "snapshot" && m.refresh) mediaTimer = setInterval(load, m.refresh * 1000);
         set("media-name", "Visual: " + m.device);
-        if (m.source === "stream") set("media-mode", "\u25CF Live feed", "live");
+        mediaImg.alt = m.source === "image" ? m.device : "Camera view";
+        if (m.source === "image") set("media-mode", "Image from " + m.host, "");
+        else if (m.source === "stream") set("media-mode", "\u25CF Live feed", "live");
         else set("media-mode", m.refresh <= 1 ? "Live (stills)" : `Still, refreshed every ${m.refresh}s`, "");
       }
     }

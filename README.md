@@ -18,6 +18,7 @@ Computer: (chirp) No precipitation is forecast today. I assume you do not expect
 | Voice | [Piper](https://github.com/rhasspy/piper) neural TTS + an effects chain | On your machine, offline |
 | Devices (optional) | Smart-home commands through [IFTTT](https://ifttt.com) Webhooks | IFTTT |
 | Cameras (optional) | Camera pictures and MJPEG feeds on the status display | Your local network |
+| Pictures | Images found with web search, shown on the status display | Fetched from the web by your machine |
 
 Audio never leaves your computer. Speech that doesn't start with the wake word is thrown
 away. Only the text of a "Computer, …" request is sent to Claude. The microphone is ignored
@@ -135,6 +136,8 @@ display = true                  # status page at http://127.0.0.1:8047/
 display_host = "127.0.0.1"      # "0.0.0.0" to view it from other devices on your network
 display_port = 8047
 display_open_browser = true
+show_images = true              # "show me a picture of ..." puts a web image on the display
+image_timeout = 120             # seconds a picture stays up
 
 memory = true                   # long-term memory bank
 memory_path = ""                # default: memory.db in the app's data folder
@@ -188,6 +191,32 @@ touchscreen. For a wall panel, open it full screen: `chromium --kiosk http://127
 The page loads nothing from the internet and, by default, only this computer can open it. To
 view it from a tablet on your network, set `display_host = "0.0.0.0"`. Anyone on that network
 can then see your requests. Turn it off with `display = false` or `computer run --no-display`.
+
+### Pictures from the web
+
+Ask "Computer, show me a picture of the Andromeda galaxy" and a picture takes the place of the
+panels, with its caption and the site it came from. "Computer, clear the display" takes it off;
+it also closes by itself after two minutes (`image_timeout = 120`).
+
+Claude can't draw, so the picture is always one found on the web. Claude looks for a source
+with web search and passes either an image address or a page about the subject; for a page,
+the app uses the page's main picture, the one sites declare for link previews (encyclopedia
+articles almost always have one). Most requests for a thing, a place, an animal or a famous
+artwork work. Claude can't see the result, so it tells you where the picture came from rather
+than what is in it. Occasionally a picture is only loosely related, or a site refuses; Claude
+then says so, and may try one other source.
+
+The app downloads the picture itself, with some care, because the address comes from the web:
+
+- Only `http`/`https`, no passwords in addresses, at most 3 redirects, and no proxy.
+- Every connection must reach a public internet address, checked on the connection itself,
+  so a web page can't steer the computer at your router, cameras or anything else at home.
+- The bytes must really be a JPEG, PNG, GIF or WebP image, up to 10 MB. SVG is refused.
+- Only the latest picture is kept, in memory, and the display serves it only while it is on
+  screen.
+
+Pictures need the status display; with `display = false` or `show_images = false` Claude isn't
+offered the tool. They work best with `web_search = true`.
 
 ## Memory bank
 

@@ -90,7 +90,13 @@ def run(args: argparse.Namespace) -> int:
         board.log(f"{len(device_hub.devices)} IFTTT devices available.", "info")
         if display is not None:
             display.set_cameras(device_hub.cameras)  # the display fetches camera images itself
-    brain = Brain(auth.make_client(), settings, memory, device_hub)
+    images = None
+    if display is not None and settings.show_images:
+        from .images import ImageTool
+
+        images = ImageTool(settings.image_timeout)  # pictures from the web, served by the display
+        display.set_images(images)
+    brain = Brain(auth.make_client(), settings, memory, device_hub, images)
     # The microphone is ignored whenever the speaker has anything to say.
     listener = Listener(settings, is_muted=speaker.busy.is_set)
 
@@ -107,6 +113,8 @@ def run(args: argparse.Namespace) -> int:
         elif kind == "media":
             board.update(media=d["media"])
             board.log(f"Visual: {d['media']['device']}." if d["media"] else "Visual closed.", "info")
+        elif kind == "image_failed":
+            board.log(f"Image: {d['result']}", "alert")
         elif kind == "search":
             board.log("Searching the web.", "claude")
         elif kind == "encoded" and memory is not None:

@@ -120,10 +120,12 @@ def _page() -> bytes:
 
 class _Handler(BaseHTTPRequestHandler):
     """Serves the page (/), a JSON snapshot (/state), the live stream (/events)
-    and, while one is on screen, a camera (/camera/<slug>/snapshot or /stream)."""
+    and, while one is on screen, a camera (/camera/<slug>/snapshot or /stream)
+    or a web picture (/image/<id>)."""
 
     board: StatusBoard  # set on the subclass made by DisplayServer
     cameras: dict = {}  # slug -> Camera, replaced by DisplayServer.set_cameras
+    images = None  # the images.ImageTool holding the current picture, set by set_images
 
     def log_message(self, *args) -> None:  # keep the console quiet
         pass
@@ -148,6 +150,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._stream()
         elif self.path.startswith("/camera/"):
             self._camera(self.path.split("?", 1)[0].split("/")[2:])
+        elif self.path.startswith("/image/"):
+            self._image(self.path.split("?", 1)[0][len("/image/"):])
         else:
             self.send_error(404)
 
@@ -199,6 +203,26 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             upstream.close()
 
+    # -- web pictures --
+
+    def _image(self, image_id: str) -> None:
+        """The picture from show_image, only while it is on screen."""
+        media = self.board.get("media")
+        found = self.images.image(image_id) if self.images is not None else None
+        if (not found or not media or media.get("source") != "image" or media.get("id") != image_id
+                or time.time() >= media.get("until", 0)):
+            self.send_error(404)
+            return
+        data, ctype = found
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)  # from the image's own signature
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _stream(self) -> None:
         """Server-Sent Events: send the state now, then again after every change."""
         self.send_response(200)
@@ -246,6 +270,10 @@ class DisplayServer:
     def set_cameras(self, cameras: dict) -> None:
         """Tell the server which cameras exist (slug -> cameras.Camera)."""
         self._handler.cameras = dict(cameras)
+
+    def set_images(self, images) -> None:
+        """Give the server the show_image tool, whose current picture it serves."""
+        self._handler.images = images
 
     def start(self) -> "DisplayServer":
         self._thread.start()

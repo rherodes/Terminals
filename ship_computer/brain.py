@@ -18,6 +18,7 @@ import anthropic
 
 from .config import Settings
 from .devices import DeviceHub
+from .images import ImageTool
 from .memory import MEMORY_PROMPT, MEMORY_TOOLS, MemoryBank, run_memory_tool
 from .persona import get_persona
 
@@ -31,16 +32,19 @@ class Brain:
     """One conversation with Claude, plus the memory bank behind it."""
 
     def __init__(self, client: anthropic.Anthropic, settings: Settings, memory: MemoryBank | None = None,
-                 devices: DeviceHub | None = None):
+                 devices: DeviceHub | None = None, images: ImageTool | None = None):
         self.client = client
         self.s = settings
         self.memory = memory
         self.devices = devices if devices else None  # None when no devices are configured
+        self.images = images  # None when there is no status display to show pictures on
         self.system_prompt = get_persona(settings.persona).prompt_for(settings.user_name)
         if memory is not None:
             self.system_prompt += "\n\n" + MEMORY_PROMPT
         if self.devices is not None:
             self.system_prompt += "\n\n" + self.devices.prompt()
+        if self.images is not None:
+            self.system_prompt += "\n\n" + self.images.prompt()
         self.messages: list[dict] = []  # the conversation so far (working memory)
         self.exchanges = 0  # requests answered in this conversation
         self.last_used = 0.0  # time.monotonic() of the last request
@@ -53,6 +57,8 @@ class Brain:
         self.tools: list[dict] = list(MEMORY_TOOLS) if memory is not None else []
         if self.devices is not None:
             self.tools.extend(self.devices.tools())  # control_device and/or show_camera
+        if self.images is not None:
+            self.tools.append(self.images.tool())
         if settings.web_search:
             self.tools.append({"type": "web_search_20260318", "name": "web_search", "max_uses": 3})
 
@@ -176,6 +182,12 @@ class Brain:
         elif block.name == "show_camera" and self.devices is not None:
             text, is_error, media = self.devices.run_camera_tool(block.input)
             if not is_error:  # media is None for "off"
+                self.on_event("media", media=media)
+        elif block.name == "show_image" and self.images is not None:
+            text, is_error, media = self.images.run(block.input)
+            if is_error:
+                self.on_event("image_failed", result=text)
+            else:  # media is None for "clear"
                 self.on_event("media", media=media)
         elif self.memory is None:
             text, is_error = f"Unknown tool {block.name}", True
